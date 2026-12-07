@@ -17,8 +17,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // share one call while the Worker stays warm.
 const memo = new Map();
 
+// Calls in flight at once, across every request this Worker is serving: the plan's concurrency (Analyst 3,
+// Investor 2), from the ARTHARA_CONCURRENCY setting. Over it, Arthara answers 429.
+let slots = 3, busy = 0;
+const waiting = [];
+async function acquire() {
+  if (busy < slots) { busy++; return; }
+  await new Promise((r) => waiting.push(r));
+}
+function release() {
+  const next = waiting.shift();
+  if (next) next(); else busy--;
+}
+
 /** A client for one request: every call it makes is logged with its date and cost, for the page's Calls list. */
 export function client(env) {
+  slots = Number(env.ARTHARA_CONCURRENCY) || 3;
   const log = [];
   async function call(path, params = {}) {
     const url = new URL(BASE + path);
@@ -30,8 +44,14 @@ export function client(env) {
       return hit.body;
     }
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${env.ARTHARA_API_KEY}`, Accept: 'application/json' } });
-      const body = await res.json();
+      await acquire();
+      let res, body;
+      try {
+        res = await fetch(url, { headers: { Authorization: `Bearer ${env.ARTHARA_API_KEY}`, Accept: 'application/json' } });
+        body = await res.json();
+      } finally {
+        release();
+      }
       const code = body?.error?.code;
       if (res.status === 429 && code !== 'cooldown' && attempt < 2) {
         await sleep(Math.min(Number(res.headers.get('Retry-After')) || 2, 5) * 1000);
@@ -60,8 +80,8 @@ export function client(env) {
   return { call, all, log };
 }
 
-/** Run tasks two at a time (the Investor plan allows two calls in flight). A failed task carries its error. */
-export async function pool(tasks, size = 2) {
+/** Run tasks a few at a time (the shared limit above keeps the total within the plan). A failed task carries its error. */
+export async function pool(tasks, size = 3) {
   const out = new Array(tasks.length);
   let next = 0;
   await Promise.all(Array.from({ length: size }, async () => {

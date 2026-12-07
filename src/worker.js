@@ -7,7 +7,9 @@ import { ArtharaError, SECTIONS, SECTION_COST, client, fetchCompanies } from './
 import { BUILDERS, SYSTEM, viewPrompt } from './facts.js';
 import { THEME_DRIVERS, driversFor } from './themes.js';
 
-const MODEL = '@cf/openai/gpt-oss-120b'; // a Workers AI model; a few hundred of the free 10,000 daily neurons per view
+// A Workers AI model. It reasons before it writes; low effort writes the same shape in about 5 seconds instead of 20,
+// for about 120 of the free 10,000 daily neurons per view.
+const MODEL = '@cf/openai/gpt-oss-120b';
 const TICKER = /^[A-Z0-9]{1,8}$/;
 const TEN_MINUTES = 600;
 const ONE_DAY = 86400;
@@ -81,22 +83,26 @@ async function handle(request, env) {
     return json(body, 200, Object.keys(s.errors).length ? 60 : TEN_MINUTES);
   }
 
-  // The view reads every tab (calls already made for open tabs are reused from memory).
+  // The view reads every tab at once (calls already made for open tabs are reused from memory), then writes.
   const limited = await overLimit(env, request, 12);
   if (limited) return json({ error: 'rate_limited', message: limited }, 429);
   const facts = {};
-  for (const n of Object.keys(SECTIONS)) Object.assign(facts, (await section(env, n, ctx)).facts);
+  const read = Date.now();
+  for (const s of await Promise.all(Object.keys(SECTIONS).map((n) => section(env, n, ctx)))) Object.assign(facts, s.facts);
+  const readMs = Date.now() - read;
   delete facts['co.description'];
   const asOf = facts['px.last_date'] || new Date().toISOString().slice(0, 10);
   const prompt = viewPrompt(ticker, company, facts, asOf);
   if (!env.AI) return json({ error: 'no_ai', message: 'Workers AI is not bound. Copy the prompt into your own AI agent instead.', system: SYSTEM, prompt }, 501);
   const out = await env.AI.run(MODEL, {
     messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
-    max_tokens: 2500,
+    reasoning_effort: 'low',
+    max_tokens: 1500,
     temperature: 0.2,
   });
   const view = String(out.response ?? out.choices?.[0]?.message?.content ?? '').trim();
-  return json({ ticker, as_of: asOf, model: MODEL, view, system: SYSTEM, prompt }, 200, TEN_MINUTES);
+  const timing = { read_ms: readMs, write_ms: Date.now() - read - readMs, tokens: out.usage ?? null };
+  return json({ ticker, as_of: asOf, model: MODEL, view, timing, system: SYSTEM, prompt }, 200, TEN_MINUTES);
 }
 
 export default {
@@ -112,7 +118,7 @@ export default {
     } catch (e) {
       const code = e instanceof ArtharaError ? e.code : 'error';
       console.log(JSON.stringify({ level: 'error', path: url.pathname, code, message: String(e.message || e) }));
-      const status = { invalid_key: 401, cooldown: 429, rate_limited: 429, no_data: 404, invalid_params: 400 }[code] || 502;
+      const status = { invalid_key: 401, ip_limit_reached: 403, quota_exhausted: 429, cooldown: 429, rate_limited: 429, no_data: 404, invalid_params: 400 }[code] || 502;
       return json({ error: code, message: String(e.message || e) }, status);
     }
   },

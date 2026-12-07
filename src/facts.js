@@ -372,7 +372,7 @@ export const SYSTEM = 'You are an equity analyst\'s desk for Indonesian stocks. 
 export function viewPrompt(ticker, company, facts, asOf) {
   return 'Write the view in exactly this shape, plain text, no markdown:\n'
     + 'Thesis: <one sentence>\n'
-    + 'Evidence:\n- <one number, its fact key in square brackets, and its date>\n'
+    + 'Evidence:\n- <area>: <one number> [<its fact key>] (<its date>), <what it means in a few words>\n'
     + '- <six lines in all, one from each area: price and technicals, flow and ownership, financials, valuation against peers, macro, and the company>\n'
     + 'What would change my mind:\n- <a condition with a number>\n- <a condition with a number>\n'
     + 'Stance: <none | watch | buy on weakness | buy>\nConfidence: <low | medium | high>\n'

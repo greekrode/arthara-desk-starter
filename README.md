@@ -25,7 +25,7 @@ Not investment advice.
 
 ## What you need
 
-- An Arthara API key: [arthara.id/api](https://arthara.id/api). Investor works; Analyst adds themes (theme-based macro and peers), Wyckoff phases, broker accumulation and bigger batches. A tab costs 3 to 8 calls the first time, then nothing for 10 minutes.
+- An Arthara API key on the **Analyst** plan: [arthara.id/api](https://arthara.id/api). Every endpoint the desk calls is in it, including themes (theme-based macro and peers), Wyckoff phases and broker accumulation. The Investor plan works too, with industry rules in place of themes; set `ARTHARA_CONCURRENCY` to 2 and `TOTAL_LIMIT` to 55. A tab costs 3 to 8 calls the first time, then nothing for 10 minutes.
 - A free Cloudflare account: [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
 - Node.js 20 or newer.
 
@@ -49,6 +49,14 @@ cp .dev.vars.example .dev.vars    # then put your key in .dev.vars (never commit
 npm run dev                       # http://localhost:8787
 npm test                          # the facts tests, no network
 ```
+
+## The view
+
+**Write the view** reads every tab's facts (about 25 Arthara calls the first time, none within 10 minutes) and sends them, about 3,000 tokens, to a Workers AI model with one rule: use only these facts and cite each number by its key. It returns a thesis, one piece of evidence from each of six areas, two conditions that would change its mind, a stance and a confidence. Reading the tabs takes under a second; the model takes about 5 to 10 seconds, and about 150 of Cloudflare's free 10,000 daily neurons (so about 60 views a day per Cloudflare account). The same view within 10 minutes comes back from the cache.
+
+## Your key and addresses
+
+The Analyst plan lets a key be used from 5 different internet addresses a day. Your deployed desk counts as one, whoever opens it: every Cloudflare Worker reaches Arthara from the same address. `npm run dev` on your laptop counts as your laptop's address, and a different network (home, office, phone hotspot) is another. If you see `ip_limit_reached`, the count restarts at 00:00 WIB.
 
 ## Change it with an AI agent
 

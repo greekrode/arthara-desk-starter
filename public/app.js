@@ -412,8 +412,8 @@ const views = new Map();
 
 function renderView(state = views.get(current) || {}) {
   let body = `<div class="view-actions"><button class="btn primary" id="write" type="button">Write the view</button><button class="btn" id="copy" type="button">Copy the prompt for your own AI</button></div>
-    <div class="note">The view reads every tab's facts (about 25 calls the first time) and writes from them only.</div>`;
-  if (state.loading) body += '<div class="loading">Reading every tab and writing…</div>';
+    <div class="note">The view reads every tab's facts (about 25 Arthara calls the first time, none for 10 minutes after) and an AI model writes from those facts only, in about 5 to 10 seconds.</div>`;
+  if (state.loading) body += `<div class="loading">${state.slow ? 'Writing the view from the facts…' : 'Reading the seven tabs…'}</div>`;
   if (state.error) body += `<div class="state error">${esc(state.error)}</div>`;
   if (state.view) {
     const p = parseView(state.view);
@@ -424,6 +424,7 @@ function renderView(state = views.get(current) || {}) {
     if (!p.thesis) body += `<pre class="prompt">${esc(state.view)}</pre>`;
   }
   if (state.prompt) body += `<div class="micro">Paste this into any AI agent</div><pre class="prompt">${esc(state.prompt)}</pre>`;
+  if (state.timing) body += `<div class="note">Read the tabs in ${(state.timing.read_ms / 1000).toFixed(1)} s, wrote in ${(state.timing.write_ms / 1000).toFixed(1)} s${state.timing.tokens ? ` (${num(state.timing.tokens.prompt_tokens)} tokens in, ${num(state.timing.tokens.completion_tokens)} out)` : ''}.</div>`;
   $('panel').innerHTML = card('The view', `written from the facts only · ${state.as_of ? `as of ${shortDate(state.as_of)} · ` : ''}not investment advice`, body, 's12');
   $('write').onclick = writeView;
   $('copy').onclick = async () => {
@@ -437,8 +438,10 @@ async function writeView() {
   const t = current;
   views.set(t, { loading: true });
   renderView();
+  const step = setTimeout(() => { if (views.get(t)?.loading) { views.set(t, { loading: true, slow: true }); if (current === t && tab === 'view') renderView(); } }, 2500);
   const body = await fetchView();
-  views.set(t, body.view ? { view: body.view, as_of: body.as_of } : { error: body.message || 'The view could not be written.', prompt: body.prompt ? `${body.system}\n\n${body.prompt}` : '' });
+  clearTimeout(step);
+  views.set(t, body.view ? { view: body.view, as_of: body.as_of, timing: body.timing } : { error: body.message || 'The view could not be written.', prompt: body.prompt ? `${body.system}\n\n${body.prompt}` : '' });
   if (current === t && tab === 'view') renderView();
 }
 
