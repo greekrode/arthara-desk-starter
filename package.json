@@ -1,0 +1,16 @@
+{
+  "name": "arthara-desk-starter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A five-panel stock desk for IDX tickers on Arthara data, deployed free on Cloudflare Workers.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "4.171.1"
+  },
+  "license": "MIT"
+}

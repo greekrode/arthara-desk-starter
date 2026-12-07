@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Alpha Desk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div>
+        <h1 class="title">Alpha Desk</h1>
+        <div class="status" id="status">Five questions about one stock, answered from data.</div>
+      </div>
+      <form class="controls" id="pick">
+        <input class="field" id="ticker" name="ticker" aria-label="Ticker" maxlength="8" autocomplete="off" spellcheck="false">
+        <div class="chips" id="quick" role="group" aria-label="Quick tickers"></div>
+        <button class="btn primary" id="refresh" type="submit">Refresh</button>
+      </form>
+    </header>
+
+    <section class="card span-12" aria-label="Key figures"><div class="kpis" id="kpis"></div></section>
+
+    <main class="grid" style="margin-top: var(--gap)">
+      <section class="card span-7" id="trend"></section>
+      <section class="card span-5" id="flow"></section>
+      <section class="card span-4" id="ownership"></section>
+      <section class="card span-5" id="financials"></section>
+      <section class="card span-3" id="macro"></section>
+      <section class="card span-12" id="view"></section>
+    </main>
+
+    <footer>
+      <span>Not investment advice. Data from Arthara (data.arthara.id). Every number shows the date it is as of.</span>
+      <details id="calls"><summary>Calls</summary><ul></ul></details>
+    </footer>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

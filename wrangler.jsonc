@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Change the name: it becomes your address, https://<name>.<your-subdomain>.workers.dev
+  "name": "my-alpha-desk",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-07",
+  // The page lives in public/. Only /api/* runs the Worker; everything else is served straight from the files.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  // Workers AI writes the view (free daily allowance). Remove this block if your account cannot use it; the page then
+  // offers the prompt to copy into your own AI agent.
+  "ai": { "binding": "AI" },
+  // Cache /api answers for as long as their Cache-Control says (10 minutes), so a refresh does not spend your Arthara plan.
+  "cache": { "enabled": true },
+  "observability": { "enabled": true, "traces": { "enabled": true } },
+  "vars": {
+    // Optional: a comma-separated list such as "BBRI,ICBP,PTBA" limits the desk to those tickers (for a public demo).
+    "ALLOWED_TICKERS": ""
+  }
+  // Your Arthara key is a secret, never in this file: npx wrangler secret put ARTHARA_API_KEY
+}
