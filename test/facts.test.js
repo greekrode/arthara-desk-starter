@@ -165,3 +165,32 @@ test('the view prompt carries the company and the date', () => {
   assert.match(p, /PTBA, Bukit Asam Tbk\. \(Coal Production\)/);
   assert.match(p, /Data as of 2026-12-07/);
 });
+
+test('sector strength: relative lines rebased to 100, the sector\'s and the stock\'s place in the rotation', async () => {
+  const { buildSector } = await import('../src/facts.js');
+  const b = bars(300);
+  // The stock doubles while its sector rises half as fast and the IHSG stays flat.
+  const prices = b.map((x, i) => ({ date: x.date, close: 100 * (1 + i / 299) }));
+  const sectorIdx = b.map((x, i) => ({ date: x.date, close: 1000 * (1 + i / 598) }));
+  const ihsg = b.map((x) => ({ date: x.date, close: 7000 }));
+  const row = (code, ratio, momentum, rr3m, quadrant, ticker = null) => ({ sector_code: code, ticker, name: ticker || code, relative_strength_ratio: ratio,
+    relative_strength_momentum: momentum, quadrant, quadrant_started_on: '2026-11-01', relative_return_1m_pct: 1, relative_return_3m_pct: rr3m,
+    date: '2026-12-04', breadth_members: 10, breadth_strength_above_100: 4 });
+  const { facts, series } = buildSector({
+    prices, sector_index: sectorIdx, ihsg,
+    rotation: { now: [row('A', 101, 100.5, 5, 'leading'), row('B', 99, 99, -2, 'lagging'), row('C', 100.2, 99, 8, 'weakening')],
+      tails: [[row('A', 100, 99, 0, 'improving')], [row('A', 100.5, 100, 0, 'leading')]] },
+    stocks: [row('A', 103, 101, 12, 'leading', 'AAA'), row('A', 101, 100, 4, 'leading', 'ME'), row('A', 98, 99, -3, 'lagging', 'ZZZ')],
+    strength: [{ benchmark_code: 'IHSG', benchmark_type: 'market', window: '1M', stock_return_pct: 5, benchmark_return_pct: 1, excess_pp: 4 }],
+  }, { company: { ticker: 'ME', sector_code: 'A', sector: 'Energy' } });
+  assert.equal(series.lines[0].stock_vs_sector, 100);
+  assert.ok(series.lines.at(-1).stock_vs_sector > 100 && series.lines.at(-1).sector_vs_ihsg > 100);
+  assert.ok(facts['sec.stock_vs_sector_3m_pp'] > 0 && facts['sec.sector_vs_ihsg_3m_pp'] > 0);
+  assert.equal(facts['sec.sector_quadrant'], 'leading');
+  assert.equal(facts['sec.sector_rank_3m'], '2 of 3'); // C's 3-month return is higher
+  assert.equal(facts['sec.stock_rank_in_sector'], '2 of 3');
+  assert.deepEqual(series.rotation[0].tail.map((t) => t.ratio), [100, 100.5]); // oldest first
+  assert.equal(facts['sec.excess_vs_ihsg_1m_pp'], 4);
+  const plain = buildSector({ prices, sector_index: sectorIdx, ihsg, rotation: null, stocks: null, strength: [] }, { company: { ticker: 'ME', sector_code: 'A', sector: 'Energy' } });
+  assert.equal(plain.facts['sec.rotation'], 'needs the Analyst plan');
+});

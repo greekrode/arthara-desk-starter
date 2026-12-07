@@ -179,3 +179,54 @@ export function attachHover(root, data) {
     svg.addEventListener('pointerleave', () => { tip.hidden = true; cursor.setAttribute('visibility', 'hidden'); });
   }
 }
+
+/**
+ * A relative rotation map: strength ratio across, momentum up, the benchmark at 100 / 100, one quadrant per corner.
+ * points: [{ label, x, y, tail: [{ x, y }] oldest first, highlight }]; labels: 'all' or a Set of labels to name.
+ */
+export function rotationMap(points, { w = 620, h = 420, labels = 'all' } = {}) {
+  const pts = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (!pts.length) return '<div class="state">No rotation data.</div>';
+  // Scaled to where the items are now, so one long tail does not squeeze the rest; tails are clipped to the frame.
+  const dev = Math.max(0.6, ...pts.map((p) => Math.max(Math.abs(p.x - 100), Math.abs(p.y - 100)))) * 1.45;
+  const L = 12, R = 12, T = 12, B = 28;
+  const clampV = (val) => Math.min(100 + dev, Math.max(100 - dev, val));
+  const x = (val) => L + ((w - L - R) * (clampV(val) - (100 - dev))) / (2 * dev), y = (val) => T + (h - T - B) * (1 - (clampV(val) - (100 - dev)) / (2 * dev));
+  // Label placement: every dot and every label already drawn is an obstacle; a label tries the right of its dot,
+  // then just above or below it, then the left, and is left out when none is free.
+  const boxes = pts.map((p) => ({ x0: x(p.x) - 6, x1: x(p.x) + 6, y0: y(p.y) - 6, y1: y(p.y) + 6 }));
+  const free = (b) => !boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  const place = (px, py, text) => {
+    const wd = text.length * 6.6;
+    for (const [dx, dy, end] of [[9, 4, false], [9, -8, false], [9, 16, false], [-9, 4, true], [-9, -8, true], [-9, 16, true]]) {
+      const lx = end ? px + dx - wd : px + dx;
+      const b = { x0: lx, x1: lx + wd, y0: py + dy - 11, y1: py + dy + 2 };
+      if (b.x0 < L || b.x1 > w - R) continue;
+      if (free(b)) { boxes.push(b); return { x: px + dx, y: py + dy, end }; }
+    }
+    return null;
+  };
+  const cx = x(100), cy = y(100);
+  let svg = `<rect x="${cx}" y="${T}" width="${w - R - cx}" height="${cy - T}" style="fill:${v('--inset')}"/>`;
+  svg += `<line x1="${L}" x2="${w - R}" y1="${cy}" y2="${cy}" style="stroke:${v('--edge-strong')}"/><line x1="${cx}" x2="${cx}" y1="${T}" y2="${h - B}" style="stroke:${v('--edge-strong')}"/>`;
+  for (const [tx, ty, anchor, text] of [[w - R - 6, T + 16, 'end', 'LEADING'], [w - R - 6, h - B - 8, 'end', 'WEAKENING'], [L + 6, h - B - 8, 'start', 'LAGGING'], [L + 6, T + 16, 'start', 'IMPROVING']]) {
+    svg += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" style="letter-spacing:.08em">${text}</text>`;
+  }
+  svg += `<text x="${w - R}" y="${h - 8}" text-anchor="end">strength ratio →</text><text x="${L}" y="${h - 8}">↑ momentum</text>`;
+  for (const p of [...pts].sort((a, b) => a.highlight - b.highlight)) {
+    const color = p.highlight ? v('--accent') : v('--data');
+    const path = [...(p.tail || []), p].filter((q) => Number.isFinite(q.x) && Number.isFinite(q.y));
+    if (path.length > 1) {
+      svg += `<polyline points="${path.map((q) => `${x(q.x).toFixed(1)},${y(q.y).toFixed(1)}`).join(' ')}" fill="none" style="stroke:${p.highlight ? v('--accent') : v('--data-light')}" stroke-width="${p.highlight ? 2 : 1.4}" stroke-linejoin="round"/>`;
+      for (const q of path.slice(0, -1)) svg += `<circle cx="${x(q.x).toFixed(1)}" cy="${y(q.y).toFixed(1)}" r="2" style="fill:${p.highlight ? v('--accent') : v('--data-light')}"/>`;
+    }
+    svg += `<circle cx="${x(p.x).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="${p.highlight ? 7 : 4.5}" style="fill:${color}"><title>${esc(p.label)}: strength ${p.x.toFixed(2)}, momentum ${p.y.toFixed(2)}</title></circle>`;
+  }
+  // Labels last, the highlighted one first, so it always gets its place.
+  for (const p of [...pts].sort((a, b) => b.highlight - a.highlight)) {
+    if (!(labels === 'all' || labels.has(p.label) || p.highlight)) continue;
+    const at = place(x(p.x), y(p.y), p.label) || (p.highlight ? { x: x(p.x) + 9, y: y(p.y) + 4, end: false } : null);
+    if (at) svg += `<text x="${at.x}" y="${at.y}" text-anchor="${at.end ? 'end' : 'start'}" class="${p.highlight ? 'hl' : 'lbl'}">${esc(p.label)}</text>`;
+  }
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Relative rotation map">${svg}</svg>`;
+}

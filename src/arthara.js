@@ -18,17 +18,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const memo = new Map();
 
 // Calls in flight at once, across every request this Worker is serving: the plan's concurrency (Analyst 3,
-// Investor 2), from the ARTHARA_CONCURRENCY setting. Over it, Arthara answers 429.
-let slots = 3, busy = 0;
-const waiting = [];
+// Investor 2), from the ARTHARA_CONCURRENCY setting. Over it, Arthara answers 429. Each request waits on its own
+// short timer for a free slot (Workers cancel a request whose promise another request resolves), and a slot held
+// longer than 30 seconds, by a request that was cancelled mid-call, is taken back.
+let slots = 3;
+const inFlight = new Map(); // token -> start time
+let tokens = 0;
 async function acquire() {
-  if (busy < slots) { busy++; return; }
-  await new Promise((r) => waiting.push(r));
+  for (;;) {
+    const now = Date.now();
+    for (const [k, at] of inFlight) if (now - at > 30_000) inFlight.delete(k);
+    if (inFlight.size < slots) {
+      const token = ++tokens;
+      inFlight.set(token, now);
+      return token;
+    }
+    await sleep(25);
+  }
 }
-function release() {
-  const next = waiting.shift();
-  if (next) next(); else busy--;
-}
+const release = (token) => inFlight.delete(token);
 
 /** A client for one request: every call it makes is logged with its date and cost, for the page's Calls list. */
 export function client(env) {
@@ -44,13 +52,13 @@ export function client(env) {
       return hit.body;
     }
     for (let attempt = 0; attempt < 3; attempt++) {
-      await acquire();
+      const token = await acquire();
       let res, body;
       try {
         res = await fetch(url, { headers: { Authorization: `Bearer ${env.ARTHARA_API_KEY}`, Accept: 'application/json' } });
         body = await res.json();
       } finally {
-        release();
+        release(token);
       }
       const code = body?.error?.code;
       if (res.status === 429 && code !== 'cooldown' && attempt < 2) {
@@ -210,8 +218,24 @@ async function brokers(c, ticker) {
   }
 }
 
+// The IDX sector index of each IDX-IC sector (GET /v1/indexes, type sectoral).
+export const SECTOR_INDEX = { A: 'IDXENERGY', B: 'IDXBASIC', C: 'IDXINDUST', D: 'IDXNONCYC', E: 'IDXCYCLIC', F: 'IDXHEALTH',
+  G: 'IDXFINANCE', H: 'IDXPROPERT', I: 'IDXTECHNO', J: 'IDXINFRA', K: 'IDXTRANS' };
+
+const shiftDay = (d, n) => day(new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000));
+
+/** Every sector's rotation against the IHSG now, and the four weekly snapshots before it (the tails on the map). */
+async function sectorRotation(c) {
+  const now = (await c.call('/signals/rotation', { universe: 'sectors' })).data;
+  const latest = now[0]?.date;
+  if (!latest) return { now, tails: [] };
+  const tails = await Promise.all([28, 21, 14, 7].map((n) => c.call('/signals/rotation', { universe: 'sectors', date: shiftDay(latest, -n) })
+    .then((b) => b.data).catch((e) => { if (e.code === 'not_found') return null; throw e; }))); // a holiday week has no snapshot
+  return { now, tails: tails.filter(Boolean) };
+}
+
 /** The calls each section makes, roughly: the rate limits charge this much per fresh section. */
-export const SECTION_COST = { overview: 4, technicals: 4, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3 };
+export const SECTION_COST = { overview: 4, technicals: 3, sector: 9, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3 };
 
 export const SECTIONS = {
   overview: (c, { ticker }) => gather({
@@ -220,8 +244,15 @@ export const SECTIONS = {
   technicals: (c, { ticker }) => gather({
     prices: () => prices(c, ticker),
     beta: () => c.call('/prices/beta', { ticker }).then((b) => b.data),
-    strength: () => c.call('/prices/relative-strength', { ticker }).then((b) => b.data),
     wyckoff: () => optional(c.call('/signals/wyckoff', { ticker }).then((b) => b.data[0] ?? null)),
+  }),
+  sector: (c, { ticker, company }) => gather({
+    prices: () => prices(c, ticker),
+    sector_index: () => c.all(`/indexes/${SECTOR_INDEX[company.sector_code]}/prices`, { from: back(400), limit: 1000 }, 1),
+    ihsg: () => c.all('/indexes/IHSG/prices', { from: back(400), limit: 1000 }, 1),
+    rotation: () => optional(sectorRotation(c)),
+    stocks: () => optional(c.call('/signals/rotation', { universe: 'stocks', sector_code: company.sector_code }).then((b) => b.data)),
+    strength: () => c.call('/prices/relative-strength', { ticker }).then((b) => b.data),
   }),
   flow: (c, { ticker }) => gather({
     brokers: () => brokers(c, ticker),

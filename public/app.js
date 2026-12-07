@@ -1,8 +1,8 @@
 // The desk page. It asks the Worker for one tab at a time and draws it; it never computes a fact and never sees the key.
-import { PLOT_INSET, attachHover, barChart, esc, groupedBars, hbars, lineChart, rangeBar, scatter, v } from './charts.js';
+import { PLOT_INSET, attachHover, barChart, esc, groupedBars, hbars, lineChart, rangeBar, rotationMap, scatter, v } from './charts.js';
 
 const STARTERS = ['BBRI', 'ICBP', 'PTBA']; // shown under the search until you have your own recent tickers
-const TABS = ['overview', 'technicals', 'flow', 'financials', 'valuation', 'macro', 'company', 'view'];
+const TABS = ['overview', 'technicals', 'sector', 'flow', 'financials', 'valuation', 'macro', 'company', 'view'];
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- numbers
@@ -157,15 +157,6 @@ function renderTechnicals(d) {
   const macdChart = lineChart({ id: 'macd', dates, h: 120, fmt: (x) => x.toFixed(0), refs: [{ value: 0 }], lines: [{ values: cut(s.macd), color: v('--data'), width: 1.6 }, { values: cut(s.macd_signal), color: v('--ember') }] });
   const hist = barChart(cut(s.macd_hist).map((x) => ({ value: x || 0 })), { w: 760, h: 44, signed: true, values: false, inset: PLOT_INSET });
   const seg = `<div class="seg" id="trange">${['6M', '1Y'].map((r) => `<button type="button" aria-pressed="${r === techRange}">${r}</button>`).join('')}</div>`;
-  const rel = s.strength || [];
-  const windows = ['1W', '1M', '3M', 'YTD'];
-  const pick = (type, key) => windows.map((w) => rel.find((r) => r.type === type && r.window === w)?.[key] ?? null);
-  const sectorName = rel.find((r) => r.type !== 'market')?.benchmark || 'Sector';
-  const relChart = groupedBars(windows, [
-    { name: company.ticker, values: pick('market', 'stock'), color: v('--data') },
-    { name: 'IHSG', values: pick('market', 'bench'), color: v('--data-light') },
-    { name: sectorName, values: pick('sector', 'bench'), color: v('--gold') },
-  ], { w: 420, h: 190, fmt: (x) => pct(x) });
   const cross = f['tech.sma50_vs_sma200'];
   $('panel').innerHTML = `<div class="grid">
     ${card('Price, averages and Bollinger bands', seg, legend([['Close', v('--data')], ['20-day', v('--teal')], ['50-day', v('--gold')], ['200-day', v('--ember')], ['Bands, 20-day ±2σ', v('--data-light')]]) + price + vol
@@ -191,10 +182,6 @@ function renderTechnicals(d) {
         ['Wyckoff phase', f['tech.wyckoff_phase'] ? `${esc(f['tech.wyckoff_phase'])}${f['tech.wyckoff_since'] ? ` since ${shortDate(f['tech.wyckoff_since'])}` : ''}` : 'n/a'],
       ]) + failed(d, 'beta', 'wyckoff'))}
     </div>
-    ${card('Against the market and the sector', 'returns over each window', legend([[company.ticker, v('--data')], ['IHSG', v('--data-light')], [sectorName, v('--gold')]]) + relChart + failed(d, 'strength'), 's6')}
-    ${card('Ahead or behind', 'percentage points against each benchmark', hbars(windows.flatMap((w) => [
-      { label: `${w} against IHSG`, value: rel.find((r) => r.type === 'market' && r.window === w)?.excess ?? null },
-      { label: `${w} against sector`, value: rel.find((r) => r.type !== 'market' && r.window === w)?.excess ?? null }]), { fmt: (x) => pp(x, 1), w: 520 }), 's6')}
   </div>`;
   $('trange').onclick = (e) => { if (e.target.tagName === 'BUTTON') { techRange = e.target.textContent; renderTechnicals(d); } };
   const r = cut(s.rsi), m = cut(s.macd), sg = cut(s.macd_signal);
@@ -203,6 +190,64 @@ function renderTechnicals(d) {
     rsi: (i) => `<b>${shortDate(dates[i])}</b><br>RSI ${isNum(r[i]) ? r[i].toFixed(1) : 'n/a'}`,
     macd: (i) => `<b>${shortDate(dates[i])}</b><br>MACD ${num(m[i], 1)}<br><b>Signal</b> ${num(sg[i], 1)}`,
   });
+}
+
+// ---------------------------------------------------------------- Sector strength
+const quadrantWords = { leading: 'stronger than its benchmark and still gaining', weakening: 'stronger than its benchmark but losing pace',
+  lagging: 'weaker than its benchmark and still losing', improving: 'weaker than its benchmark but gaining pace' };
+
+function renderSector(d) {
+  const f = d.facts, s = d.series;
+  const lines = s.lines || [];
+  const sectorName = f['sec.name'] || company.sector || 'Sector';
+  const rs = lineChart({ id: 'rs', dates: lines.map((r) => r.date), h: 280, fmt: (x) => x.toFixed(0), refs: [{ value: 100 }],
+    lines: [{ values: lines.map((r) => r.stock_vs_ihsg), color: v('--data-light'), dash: '4 3' }, { values: lines.map((r) => r.sector_vs_ihsg), color: v('--gold'), width: 1.8 },
+      { values: lines.map((r) => r.stock_vs_sector), color: v('--accent'), width: 2.2 }] });
+  const win = [['1 month', '1m'], ['3 months', '3m'], ['6 months', '6m'], ['1 year', '1y']];
+  const stand = facts([
+    ['Sector rotation', f['sec.sector_quadrant'] ? `${esc(f['sec.sector_quadrant'])} since ${shortDate(f['sec.sector_quadrant_since'])}` : esc(f['sec.rotation'] || 'n/a')],
+    ['Sector rank, 3-month return', esc(f['sec.sector_rank_3m'] || 'n/a')],
+    [`${company.ticker} inside the sector`, f['sec.stock_quadrant'] ? `${esc(f['sec.stock_quadrant'])} since ${shortDate(f['sec.stock_quadrant_since'])}` : esc(f['sec.stock_rotation'] || 'n/a')],
+    ['Rank by strength in the sector', esc(f['sec.stock_rank_in_sector'] || 'n/a')],
+    ['Sector members beating the IHSG', isNum(f['sec.sector_members']) ? `${f['sec.sector_members_strength_above_100']} of ${f['sec.sector_members']}` : 'n/a'],
+  ]);
+  const table = (key, label) => `<table><thead><tr><th>${label}</th>${win.map(([w]) => `<th class="n">${w}</th>`).join('')}</tr></thead><tbody>`
+    + `<tr><td>${esc(company.ticker)} against ${esc(sectorName)}</td>${win.map(([, k]) => `<td class="n ${tone(f[`sec.stock_vs_sector_${k}_pp`])}">${pp(f[`sec.stock_vs_sector_${k}_pp`], 1)}</td>`).join('')}</tr>`
+    + `<tr><td>${esc(sectorName)} against the IHSG</td>${win.map(([, k]) => `<td class="n ${tone(f[`sec.sector_vs_ihsg_${k}_pp`])}">${pp(f[`sec.sector_vs_ihsg_${k}_pp`], 1)}</td>`).join('')}</tr></tbody></table>`;
+  const rot = s.rotation || [];
+  const map = rotationMap(rot.map((r) => ({ label: r.name, x: r.ratio, y: r.momentum, highlight: r.code === company.sector_code, tail: (r.tail || []).map((t) => ({ x: t.ratio, y: t.momentum })) })), { w: 640, h: 440 });
+  const sectorRows = [...rot].sort((a, b) => (b.rr3m ?? -999) - (a.rr3m ?? -999)).map((r) => `<tr class="${r.code === company.sector_code ? 'self' : ''}"><td>${esc(r.name)}</td><td>${esc(r.quadrant || '')}</td><td class="n ${tone(r.rr1m)}">${pp(r.rr1m, 1)}</td><td class="n ${tone(r.rr3m)}">${pp(r.rr3m, 1)}</td></tr>`).join('');
+  const stocks = s.stocks || [];
+  const byRatio = [...stocks].filter((r) => isNum(r.ratio)).sort((a, b) => b.ratio - a.ratio);
+  const named = new Set([...byRatio.slice(0, 4), ...byRatio.slice(-3)].map((r) => r.ticker));
+  const inside = rotationMap(stocks.map((r) => ({ label: r.ticker, x: r.ratio, y: r.momentum, highlight: r.ticker === company.ticker })), { w: 640, h: 440, labels: named });
+  const leaders = (rows) => rows.map((r) => `<tr class="${r.ticker === company.ticker ? 'self' : ''}"><td><b style="font-family:var(--mono)">${esc(r.ticker)}</b> <span class="muted">${esc(r.name).slice(0, 28)}</span></td><td>${esc(r.quadrant || '')}</td><td class="n ${tone(r.rr3m)}">${pp(r.rr3m, 1)}</td></tr>`).join('');
+  const by3m = [...stocks].filter((r) => isNum(r.rr3m)).sort((a, b) => b.rr3m - a.rr3m);
+  const me = by3m.find((r) => r.ticker === company.ticker);
+  const top = by3m.slice(0, 5), bottom = by3m.slice(-5);
+  const meRow = me && !top.includes(me) && !bottom.includes(me) ? `<tr><td colspan="3" class="muted">…</td></tr>${leaders([me])}<tr><td colspan="3" class="muted">…</td></tr>` : '';
+  const rel = s.strength || [];
+  const windows = ['1W', '1M', '3M', 'YTD'];
+  const pick = (type, key) => windows.map((w) => rel.find((r) => r.type === type && r.window === w)?.[key] ?? null);
+  const idxName = rel.find((r) => r.type !== 'market')?.benchmark || sectorName;
+  const myQuadrant = f['sec.sector_quadrant'];
+  $('panel').innerHTML = `<div class="grid">
+    ${card('Relative strength, one year', `rebased to 100 · to ${shortDate(f['sec.rs_line_date'])}`, failed(d, 'sector_index', 'ihsg', 'prices')
+      + legend([[`${company.ticker} against ${sectorName}`, v('--accent')], [`${sectorName} against the IHSG`, v('--gold')], [`${company.ticker} against the IHSG`, v('--data-light')]]) + rs
+      + '<div class="note">A line above 100 has beaten its benchmark since a year ago; a rising line is beating it now.</div><div style="height:12px"></div>' + table('', 'Ahead or behind, percentage points'), 's8')}
+    ${card('Where it stands', f['sec.rotation_date'] ? `weekly rotation, ${shortDate(f['sec.rotation_date'])}` : '', failed(d, 'rotation', 'stocks') + stand
+      + (myQuadrant ? `<p class="note">${esc(sectorName)} is ${esc(quadrantWords[myQuadrant] || myQuadrant)} against the IHSG.${f['sec.stock_quadrant'] ? ` Inside it, ${esc(company.ticker)} is ${esc(quadrantWords[f['sec.stock_quadrant']] || f['sec.stock_quadrant'])} against the sector index.` : ''}</p>` : ''), 's4')}
+    ${card('Sector rotation', 'the 11 sectors against the IHSG, last 4 weeks', map + '<div class="note">Strength ratio: the sector against the IHSG, centred on 100. Momentum: whether that ratio is rising. Sectors tend to move round the map clockwise; that is a description, not a forecast.</div>', 's7')}
+    ${card('Sectors against the IHSG', 'relative return, percentage points', `<table><thead><tr><th>Sector</th><th>Quadrant</th><th class="n">1 month</th><th class="n">3 months</th></tr></thead><tbody>${sectorRows || '<tr><td class="muted">No rotation data</td></tr>'}</tbody></table>`, 's5')}
+    ${card(`Inside ${sectorName}`, `${stocks.length} stocks against the ${esc(idxName)} index`, inside, 's7')}
+    ${card('Strongest and weakest in the sector', '3-month return against the sector index', `<table><thead><tr><th>Company</th><th>Quadrant</th><th class="n">3 months</th></tr></thead><tbody>${leaders(top)}${meRow}${leaders(bottom)}</tbody></table>`, 's5')}
+    ${card('Returns against the market and the sector', 'each window to the last session', legend([[company.ticker, v('--data')], ['IHSG', v('--data-light')], [idxName, v('--gold')]])
+      + groupedBars(windows, [{ name: company.ticker, values: pick('market', 'stock'), color: v('--data') }, { name: 'IHSG', values: pick('market', 'bench'), color: v('--data-light') }, { name: idxName, values: pick('sector', 'bench'), color: v('--gold') }], { w: 520, h: 190, fmt: (x) => pct(x) }) + failed(d, 'strength'), 's6')}
+    ${card('Ahead or behind', 'percentage points against each benchmark', hbars(windows.flatMap((w) => [
+      { label: `${w} against IHSG`, value: rel.find((r) => r.type === 'market' && r.window === w)?.excess ?? null },
+      { label: `${w} against sector`, value: rel.find((r) => r.type !== 'market' && r.window === w)?.excess ?? null }]), { fmt: (x) => pp(x, 1), w: 520 }), 's6')}
+  </div>`;
+  attachHover($('panel'), { rs: (i) => `<b>${shortDate(lines[i].date)}</b><br>${esc(company.ticker)} vs sector ${lines[i].stock_vs_sector?.toFixed(1)}<br><b>Sector vs IHSG</b> ${lines[i].sector_vs_ihsg?.toFixed(1)}<br><b>${esc(company.ticker)} vs IHSG</b> ${lines[i].stock_vs_ihsg?.toFixed(1)}` });
 }
 
 // ---------------------------------------------------------------- Flow and ownership
@@ -407,12 +452,12 @@ function parseView(txt) {
   return out;
 }
 // A fact key the model cited, in [brackets] or (parentheses), shown in the accent so a reader can find it on the tabs
-const cite = (s) => esc(s).replace(/[\[(]?\b((?:px|tech|flow|own|fin|val|macro|co)\.[A-Za-z0-9_.]*[A-Za-z0-9_])[\])]?/g, '<span class="key">$1</span>');
+const cite = (s) => esc(s).replace(/[\[(]?\b((?:px|tech|sec|flow|own|fin|val|macro|co)\.[A-Za-z0-9_.]*[A-Za-z0-9_])[\])]?/g, '<span class="key">$1</span>');
 const views = new Map();
 
 function renderView(state = views.get(current) || {}) {
   let body = `<div class="view-actions"><button class="btn primary" id="write" type="button">Write the view</button><button class="btn" id="copy" type="button">Copy the prompt for your own AI</button></div>
-    <div class="note">The view reads every tab's facts (about 25 Arthara calls the first time, none for 10 minutes after) and an AI model writes from those facts only, in about 5 to 10 seconds.</div>`;
+    <div class="note">The view reads every tab's facts (about 35 Arthara calls the first time, none for 10 minutes after) and an AI model writes from those facts only, in about 5 to 10 seconds.</div>`;
   if (state.loading) body += `<div class="loading">${state.slow ? 'Writing the view from the facts…' : 'Reading the seven tabs…'}</div>`;
   if (state.error) body += `<div class="state error">${esc(state.error)}</div>`;
   if (state.view) {
@@ -446,7 +491,7 @@ async function writeView() {
 }
 
 // ---------------------------------------------------------------- tabs and loading
-const RENDER = { overview: renderOverview, technicals: renderTechnicals, flow: renderFlow, financials: renderFinancials, valuation: renderValuation, macro: renderMacro, company: renderCompany };
+const RENDER = { overview: renderOverview, technicals: renderTechnicals, sector: renderSector, flow: renderFlow, financials: renderFinancials, valuation: renderValuation, macro: renderMacro, company: renderCompany };
 
 async function showTab(name, { push = true } = {}) {
   tab = TABS.includes(name) ? name : 'overview';

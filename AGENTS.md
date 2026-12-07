@@ -1,6 +1,6 @@
 # Instructions for AI coding agents
 
-This repository is a company-level stock desk for Indonesian (IDX) listed companies: a Cloudflare Worker that reads the Arthara data API, and a page with eight tabs (Overview, Technicals, Flow & ownership, Financials, Valuation, Macro, Company, The view). Read this file before you change anything. Claude Code, Codex, Gemini CLI, Cursor, Copilot and any other agent follow the same rules.
+This repository is a company-level stock desk for Indonesian (IDX) listed companies: a Cloudflare Worker that reads the Arthara data API, and a page with nine tabs (Overview, Technicals, Sector, Flow & ownership, Financials, Valuation, Macro, Company, The view). Read this file before you change anything. Claude Code, Codex, Gemini CLI, Cursor, Copilot and any other agent follow the same rules.
 
 ## How it fits together
 
@@ -42,7 +42,10 @@ Base `https://data.arthara.id/v1`, header `Authorization: Bearer <key>`. Every a
 | `/fundamentals/history?ticker&fields=` | margins and ROE by quarter | any |
 | `/fundamentals/statements?ticker&statement=income_statement&period_type=quarter` | quarterly revenue and net profit | any |
 | `/fundamentals/industry-metrics?ticker` | industry figures (a bank's NPL, a miner's reserves) | any |
-| `/prices/beta`, `/prices/relative-strength` | Technicals | any |
+| `/prices/beta` | Technicals | any |
+| `/prices/relative-strength` | Sector: returns against the IHSG and the sector index | any |
+| `/indexes/{index_code}/prices` | Sector: the sector index (`SECTOR_INDEX` in `src/arthara.js`) and `IHSG`, for the relative strength lines | any |
+| `/signals/rotation?universe=sectors[&date]`, `?universe=stocks&sector_code=` | Sector: the rotation map (weekly snapshots) and the stock among its sector's stocks | Analyst |
 | `/signals/wyckoff` | Technicals | Analyst |
 | `/broker-summary`, `/foreign-flow`, `/broker-flow/accumulation` | Flow (accumulation and period sums need Analyst) | any |
 | `/ownership/holders`, `/ownership/composition`, `/ownership/insider-transactions` | Ownership | any |

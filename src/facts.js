@@ -134,15 +134,82 @@ export function buildTechnicals(raw) {
     f[`tech.beta_${b.window}`] = round(b.beta_adjusted);
     f[`tech.beta_${b.window}_r2`] = round(b.r2);
   }
-  series.strength = (raw.strength || []).map((s) => ({ benchmark: s.benchmark_code, type: s.benchmark_type, window: s.window,
-    stock: round(s.stock_return_pct), bench: round(s.benchmark_return_pct), excess: round(s.excess_pp) }));
-  for (const s of series.strength) f[`tech.excess_vs_${s.type === 'market' ? 'ihsg' : 'sector'}_${s.window.toLowerCase()}_pp`] = s.excess;
   if (raw.wyckoff === null) f['tech.wyckoff_phase'] = 'needs the Analyst plan';
   else if (raw.wyckoff) {
     f['tech.wyckoff_phase'] = raw.wyckoff.phase;
     f['tech.wyckoff_since'] = raw.wyckoff.phase_started_on;
     f['tech.wyckoff_sessions'] = raw.wyckoff.phase_sessions;
   }
+  return { facts: f, series };
+}
+
+// ---------------------------------------------------------------- Sector strength
+
+const SR_WINDOWS = { '1m': 21, '3m': 63, '6m': 126, '1y': YEAR - 1 };
+const rankOf = (rows, key, pick) => {
+  const sorted = rows.filter((r) => Number.isFinite(r[key])).sort((a, b) => b[key] - a[key]);
+  const i = sorted.findIndex(pick);
+  return i < 0 ? null : { rank: i + 1, of: sorted.length };
+};
+const rotationRow = (r) => ({ code: r.sector_code, ticker: r.ticker, name: r.name, ratio: r.relative_strength_ratio, momentum: r.relative_strength_momentum,
+  quadrant: r.quadrant, since: r.quadrant_started_on, rr1m: r.relative_return_1m_pct, rr3m: r.relative_return_3m_pct });
+
+export function buildSector(raw, { company }) {
+  const f = { 'sec.code': company.sector_code, 'sec.name': company.sector };
+  const series = {};
+  // Relative strength lines: the stock against its sector index, the sector against the IHSG, the stock against the IHSG,
+  // each rebased to 100 a year ago. Above 100 and rising means beating the benchmark.
+  const stock = new Map(byDate(raw.prices || []).map((r) => [r.date, r.close]));
+  const sector = new Map(byDate(raw.sector_index || []).map((r) => [r.date, r.close]));
+  const ihsg = new Map(byDate(raw.ihsg || []).map((r) => [r.date, r.close]));
+  const dates = tail([...sector.keys()].filter((d) => stock.has(d) && ihsg.has(d)), YEAR);
+  if (dates.length > 2) {
+    const d0 = dates[0];
+    const rel = (a, b, d) => (a.get(d) / b.get(d)) / (a.get(d0) / b.get(d0)) * 100;
+    series.lines = dates.map((d) => ({ date: d, stock_vs_sector: round(rel(stock, sector, d)), sector_vs_ihsg: round(rel(sector, ihsg, d)), stock_vs_ihsg: round(rel(stock, ihsg, d)) }));
+    const ret = (m, d1, d2) => 100 * (m.get(d2) / m.get(d1) - 1);
+    const lastD = last(dates);
+    for (const [w, n] of Object.entries(SR_WINDOWS)) {
+      if (dates.length <= n) continue;
+      const from = dates[dates.length - 1 - n];
+      f[`sec.stock_vs_sector_${w}_pp`] = round(ret(stock, from, lastD) - ret(sector, from, lastD));
+      f[`sec.sector_vs_ihsg_${w}_pp`] = round(ret(sector, from, lastD) - ret(ihsg, from, lastD));
+    }
+    f['sec.rs_line_date'] = lastD;
+  }
+  if (raw.rotation === null) f['sec.rotation'] = 'needs the Analyst plan';
+  else if (raw.rotation) {
+    const now = raw.rotation.now.map(rotationRow);
+    // Each sector's last four weekly positions, oldest first, for the tails on the map.
+    series.rotation = now.map((r) => ({ ...r, tail: raw.rotation.tails.map((t) => t.find((x) => x.sector_code === r.code)).filter(Boolean)
+      .map((x) => ({ date: x.date, ratio: x.relative_strength_ratio, momentum: x.relative_strength_momentum })) }));
+    const mine = now.find((r) => r.code === company.sector_code);
+    const raw0 = raw.rotation.now.find((r) => r.sector_code === company.sector_code);
+    if (mine) {
+      Object.assign(f, {
+        'sec.rotation_date': raw0.date, 'sec.sector_quadrant': mine.quadrant, 'sec.sector_quadrant_since': mine.since,
+        'sec.sector_strength_ratio': mine.ratio, 'sec.sector_strength_momentum': mine.momentum,
+        'sec.sector_relative_return_1m_pct': mine.rr1m, 'sec.sector_relative_return_3m_pct': mine.rr3m,
+        'sec.sector_members': raw0.breadth_members, 'sec.sector_members_strength_above_100': raw0.breadth_strength_above_100,
+      });
+      const r3 = rankOf(now, 'rr3m', (r) => r.code === company.sector_code);
+      if (r3) f['sec.sector_rank_3m'] = `${r3.rank} of ${r3.of}`;
+    }
+  }
+  if (raw.stocks === null) f['sec.stock_rotation'] = 'needs the Analyst plan';
+  else if (raw.stocks) {
+    series.stocks = raw.stocks.map(rotationRow);
+    const me = series.stocks.find((r) => r.ticker === company.ticker);
+    if (me) {
+      Object.assign(f, { 'sec.stock_quadrant': me.quadrant, 'sec.stock_quadrant_since': me.since, 'sec.stock_strength_ratio': me.ratio,
+        'sec.stock_strength_momentum': me.momentum, 'sec.stock_relative_return_3m_pct': me.rr3m });
+      const r = rankOf(series.stocks, 'ratio', (x) => x.ticker === company.ticker);
+      if (r) f['sec.stock_rank_in_sector'] = `${r.rank} of ${r.of}`;
+    }
+  }
+  series.strength = (raw.strength || []).map((s) => ({ benchmark: s.benchmark_code, type: s.benchmark_type, window: s.window,
+    stock: round(s.stock_return_pct), bench: round(s.benchmark_return_pct), excess: round(s.excess_pp) }));
+  for (const s of series.strength) f[`sec.excess_vs_${s.type === 'market' ? 'ihsg' : 'sector'}_${s.window.toLowerCase()}_pp`] = s.excess;
   return { facts: f, series };
 }
 
@@ -356,6 +423,7 @@ export function buildCompany(raw) {
 export const BUILDERS = {
   overview: (raw) => buildOverview(raw),
   technicals: (raw) => buildTechnicals(raw),
+  sector: (raw, ctx) => buildSector(raw, ctx),
   flow: (raw) => buildFlow(raw),
   financials: (raw) => buildFinancials(raw),
   valuation: (raw, ctx) => buildValuation(raw, ctx.ticker),
@@ -367,13 +435,13 @@ export const BUILDERS = {
 
 export const SYSTEM = 'You are an equity analyst\'s desk for Indonesian stocks. Use only the facts given. Cite each number by its fact key in square '
   + 'brackets, for example [val.ev_ebitda]. If a fact you need is missing, say so. Money is in IDR. Be sceptical: choose buy only when at least '
-  + 'four of the six areas point the same way, and say high confidence only when all six do. This is not investment advice.';
+  + 'four of the seven areas point the same way, and say high confidence only when all seven do. This is not investment advice.';
 
 export function viewPrompt(ticker, company, facts, asOf) {
   return 'Write the view in exactly this shape, plain text, no markdown:\n'
     + 'Thesis: <one sentence>\n'
     + 'Evidence:\n- <area>: <one number> [<its fact key>] (<its date>), <what it means in a few words>\n'
-    + '- <six lines in all, one from each area: price and technicals, flow and ownership, financials, valuation against peers, macro, and the company>\n'
+    + '- <seven lines in all, one from each area: price and technicals, strength against the sector, flow and ownership, financials, valuation against peers, macro, and the company>\n'
     + 'What would change my mind:\n- <a condition with a number>\n- <a condition with a number>\n'
     + 'Stance: <none | watch | buy on weakness | buy>\nConfidence: <low | medium | high>\n'
     + `Not investment advice. Data as of ${asOf}.\n\n`

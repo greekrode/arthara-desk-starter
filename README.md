@@ -2,12 +2,13 @@
 
 A company-level stock desk for every Indonesian (IDX) listed company, on [Arthara](https://arthara.id/api) data, that you deploy as your own website on Cloudflare's free plan.
 
-Search any of the 900-plus listed companies by code, name or theme, or browse them all by sector. Each company gets eight tabs:
+Search any of the 900-plus listed companies by code, name or theme, or browse them all by sector. Each company gets nine tabs:
 
 | Tab | What it shows |
 |---|---|
 | Overview | price with 50- and 200-day averages, returns, the business in numbers, what the company does |
-| Technicals | Bollinger bands, RSI, MACD, volume, beta, volatility, drawdown, returns against the IHSG and the sector, Wyckoff phase |
+| Technicals | Bollinger bands, RSI, MACD, volume, beta, volatility, drawdown, Wyckoff phase |
+| Sector | relative strength lines (stock against its sector, sector against the IHSG), a rotation map of the 11 sectors with 4-week tails, where the stock sits among its sector's stocks, returns against the IHSG and the sector index |
 | Flow & ownership | brokers, foreign flow, holders, foreign share, insider trades |
 | Financials | quarterly revenue and profit, margins, cash flow and balance sheet (or bank health), dividends, industry figures |
 | Valuation | market cap to enterprise value, EV/EBITDA and every other multiple against peers, a sortable peer table, a value-against-return scatter |
@@ -52,7 +53,7 @@ npm test                          # the facts tests, no network
 
 ## The view
 
-**Write the view** reads every tab's facts (about 25 Arthara calls the first time, none within 10 minutes) and sends them, about 3,000 tokens, to a Workers AI model with one rule: use only these facts and cite each number by its key. It returns a thesis, one piece of evidence from each of six areas, two conditions that would change its mind, a stance and a confidence. Reading the tabs takes under a second; the model takes about 5 to 10 seconds, and about 150 of Cloudflare's free 10,000 daily neurons (so about 60 views a day per Cloudflare account). The same view within 10 minutes comes back from the cache.
+**Write the view** reads every tab's facts (about 35 Arthara calls the first time, none within 10 minutes) and sends them, about 3,000 tokens, to a Workers AI model with one rule: use only these facts and cite each number by its key. It returns a thesis, one piece of evidence from each of seven areas, two conditions that would change its mind, a stance and a confidence. Reading the tabs takes under a second; the model takes about 5 to 10 seconds, and about 150 of Cloudflare's free 10,000 daily neurons (so about 60 views a day per Cloudflare account). The same view within 10 minutes comes back from the cache.
 
 ## Your key and addresses
 
