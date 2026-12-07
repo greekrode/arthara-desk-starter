@@ -1,130 +1,381 @@
-// Turns raw Arthara rows into named facts. Pure: no calls, no clock.
+// Turns raw Arthara rows into named facts, one builder per tab. Pure: no calls, no clock.
 // Every number the page shows and every number the model may cite is computed here, never by the model.
-import { MACRO_NAMES } from './arthara.js';
+import { atr, bollinger, correlation, macd, maxDrawdown, resample, rsi, sma, volatility } from './indicators.js';
+import { MACRO_NAMES } from './themes.js';
 
-const round = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
-const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-const change = (a, b) => (a === null || b === null || !b ? null : round(100 * (a / b - 1)));
+const round = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
+const change = (a, b) => (a === null || a === undefined || !b ? null : round(100 * (a / b - 1)));
 const sum = (xs) => xs.reduce((a, b) => a + (b || 0), 0);
+const median = (xs) => {
+  const s = xs.filter((x) => x !== null && x !== undefined && Number.isFinite(x)).sort((a, b) => a - b);
+  return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null;
+};
+const last = (xs) => xs[xs.length - 1];
+const tail = (xs, n) => xs.slice(Math.max(0, xs.length - n));
+const YEAR = 244; // IDX sessions in a year, roughly
 
-const REVENUE_LINES = ['SalesAndRevenue', 'InterestIncome']; // a bank files interest income instead of sales
-const NET_INCOME_LINE = 'ProfitLossAttributableToParentEntity';
-const RATE_LIKE = /rate|yield|cpi/; // changes in percentage points; prices and FX change in percent
+const byDate = (rows, key = 'date') => [...rows].sort((a, b) => (a[key] || '').localeCompare(b[key] || ''));
 
-export function buildFacts(raw) {
+// ---------------------------------------------------------------- shared pieces
+
+function priceFacts(prices) {
+  const bars = byDate(prices).filter((b) => b.close);
+  const closes = bars.map((b) => b.close);
   const f = {};
+  if (!bars.length) return { f, bars, closes };
+  const c = last(closes);
+  const at = (n) => (closes.length > n ? closes[closes.length - 1 - n] : null);
+  const year = tail(closes, YEAR);
+  const ytdStart = bars.find((b) => b.date.slice(0, 4) === last(bars).date.slice(0, 4));
+  Object.assign(f, {
+    'px.last_close': c,
+    'px.last_date': last(bars).date,
+    'px.change_1d_pct': change(c, at(1)),
+    'px.return_1w_pct': change(c, at(5)),
+    'px.return_1m_pct': change(c, at(21)),
+    'px.return_3m_pct': change(c, at(63)),
+    'px.return_6m_pct': change(c, at(126)),
+    'px.return_1y_pct': change(c, at(YEAR - 1)),
+    'px.return_ytd_pct': change(c, ytdStart?.close),
+    'px.high_52w': Math.max(...year),
+    'px.low_52w': Math.min(...year),
+    'px.value_traded_20d_avg': round(sum(tail(bars, 20).map((b) => b.value)) / Math.min(20, bars.length), 0),
+  });
+  f['px.from_52w_high_pct'] = change(c, f['px.high_52w']);
+  f['px.range_52w_position_pct'] = f['px.high_52w'] === f['px.low_52w'] ? null
+    : round((100 * (c - f['px.low_52w'])) / (f['px.high_52w'] - f['px.low_52w']), 1);
+  return { f, bars, closes };
+}
+
+const VAL_KEYS = ['market_cap', 'enterprise_value', 'ev_ebitda', 'ev_ebit', 'ev_sales', 'pe', 'pb', 'ps', 'pcf', 'pfcf', 'peg',
+  'earnings_yield_pct', 'fcf_yield_pct', 'graham_number', 'price_to_graham'];
+
+function valuationFacts(v) {
+  const f = {};
+  if (!v) return f;
+  f['val.template'] = v.template;
+  f['val.as_of'] = v.as_of ?? null;
+  f['val.period'] = v.latest_period;
+  const why = {};
+  for (const k of VAL_KEYS) {
+    const x = v.values?.[k];
+    if (!x) continue;
+    f['val.' + k] = x.value === null ? null : round(x.value, 4);
+    if (x.value === null && x.display) why[k] = x.display.reason || x.display.kind;
+  }
+  if (Object.keys(why).length) f['val.not_applicable'] = why; // e.g. EV for a bank: not_for_financials
+  if (f['val.enterprise_value'] !== null && f['val.market_cap']) f['val.ev_minus_market_cap'] = f['val.enterprise_value'] - f['val.market_cap'];
+  return f;
+}
+
+function snapshotFacts(rows) {
+  const f = {};
+  for (const r of rows || []) {
+    f['fin.' + r.field] = r.value === null ? null : round(r.value, 4);
+    if (r.period && !f['fin.period']) f['fin.period'] = r.period;
+  }
+  return f;
+}
+
+// ---------------------------------------------------------------- Overview
+
+export function buildOverview(raw) {
+  const { f, bars, closes } = priceFacts(raw.prices || []);
+  Object.assign(f, valuationFacts(raw.valuation), snapshotFacts(raw.snapshot));
+  const p = raw.profile;
+  if (p) {
+    f['co.listing_date'] = p.listing_date;
+    f['co.indexes'] = (p.memberships || []).map((m) => m.index_code || m.name);
+    f['co.description'] = p.business_description_id || p.business_description || null;
+  }
+  const s50 = sma(closes, 50), s200 = sma(closes, 200);
+  return {
+    facts: f,
+    series: { prices: bars.map((b, i) => ({ date: b.date, close: b.close, volume: b.volume, sma50: round(s50[i]), sma200: round(s200[i]) })) },
+  };
+}
+
+// ---------------------------------------------------------------- Technicals
+
+export function buildTechnicals(raw) {
+  const { f: pf, bars, closes } = priceFacts(raw.prices || []);
+  const f = {};
+  for (const k of ['px.last_close', 'px.last_date', 'px.high_52w', 'px.low_52w', 'px.from_52w_high_pct', 'px.range_52w_position_pct']) f[k] = pf[k];
   const series = {};
+  if (closes.length > 30) {
+    const s20 = sma(closes, 20), s50 = sma(closes, 50), s200 = sma(closes, 200);
+    const r = rsi(closes), m = macd(closes), bb = bollinger(closes), a = atr(bars);
+    const c = last(closes), i = closes.length - 1;
+    const vol = bars.map((b) => b.volume || 0);
+    Object.assign(f, {
+      'tech.rsi14': round(r[i], 1),
+      'tech.macd': round(m.line[i]),
+      'tech.macd_signal': round(m.signal[i]),
+      'tech.macd_hist': round(m.hist[i]),
+      'tech.macd_vs_signal': m.hist[i] === null ? null : m.hist[i] >= 0 ? 'above' : 'below',
+      'tech.sma20': round(s20[i]), 'tech.sma50': round(s50[i]), 'tech.sma200': round(s200[i]),
+      'tech.vs_sma20_pct': change(c, s20[i]), 'tech.vs_sma50_pct': change(c, s50[i]), 'tech.vs_sma200_pct': change(c, s200[i]),
+      'tech.sma50_vs_sma200': s200[i] === null ? null : s50[i] >= s200[i] ? 'above' : 'below',
+      'tech.bollinger_position_pct': bb.upper[i] === bb.lower[i] || bb.upper[i] === null ? null : round((100 * (c - bb.lower[i])) / (bb.upper[i] - bb.lower[i]), 1),
+      'tech.bollinger_width_pct': bb.mid[i] ? round((100 * (bb.upper[i] - bb.lower[i])) / bb.mid[i], 1) : null,
+      'tech.atr14': round(a[i]),
+      'tech.atr14_pct': a[i] ? round((100 * a[i]) / c) : null,
+      'tech.volatility_60d_pct': round(volatility(closes, 60), 1),
+      'tech.max_drawdown_1y_pct': round(maxDrawdown(tail(closes, YEAR)), 1),
+      'tech.volume_5d_vs_60d': round(sum(tail(vol, 5)) / 5 / (sum(tail(vol, 60)) / Math.min(60, vol.length))),
+    });
+    const from = Math.max(0, closes.length - YEAR);
+    const cut = (xs) => xs.slice(from).map((v) => round(v));
+    series.bars = bars.slice(from).map((b) => ({ date: b.date, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume }));
+    Object.assign(series, { sma20: cut(s20), sma50: cut(s50), sma200: cut(s200), bb_upper: cut(bb.upper), bb_lower: cut(bb.lower),
+      rsi: cut(r), macd: cut(m.line), macd_signal: cut(m.signal), macd_hist: cut(m.hist) });
+  }
+  for (const b of raw.beta || []) {
+    f[`tech.beta_${b.window}`] = round(b.beta_adjusted);
+    f[`tech.beta_${b.window}_r2`] = round(b.r2);
+  }
+  series.strength = (raw.strength || []).map((s) => ({ benchmark: s.benchmark_code, type: s.benchmark_type, window: s.window,
+    stock: round(s.stock_return_pct), bench: round(s.benchmark_return_pct), excess: round(s.excess_pp) }));
+  for (const s of series.strength) f[`tech.excess_vs_${s.type === 'market' ? 'ihsg' : 'sector'}_${s.window.toLowerCase()}_pp`] = s.excess;
+  if (raw.wyckoff === null) f['tech.wyckoff_phase'] = 'needs the Analyst plan';
+  else if (raw.wyckoff) {
+    f['tech.wyckoff_phase'] = raw.wyckoff.phase;
+    f['tech.wyckoff_since'] = raw.wyckoff.phase_started_on;
+    f['tech.wyckoff_sessions'] = raw.wyckoff.phase_sessions;
+  }
+  return { facts: f, series };
+}
 
-  // Trend
-  const closes = raw.prices.map((r) => r.close);
-  const last = closes.at(-1);
-  f['trend.last_close'] = last;
-  f['trend.last_date'] = raw.prices.at(-1).date;
-  f['trend.vs_ma20_pct'] = change(last, mean(closes.slice(-20)));
-  f['trend.vs_ma60_pct'] = change(last, mean(closes.slice(-60)));
-  f['trend.from_6m_high_pct'] = change(last, Math.max(...closes));
-  f['trend.return_1m_pct'] = change(last, closes.length > 21 ? closes.at(-22) : closes[0]);
-  f['trend.return_6m_pct'] = change(last, closes[0]);
-  series.closes = raw.prices.map((r) => ({ date: r.date, value: r.close }));
+// ---------------------------------------------------------------- Flow and ownership
 
-  // Flow
+export function buildFlow(raw, asOf = new Date().toISOString().slice(0, 10)) {
+  const f = {}, series = {};
   if (raw.brokers) {
     const ranked = [...raw.brokers.rows].sort((a, b) => b.net_value - a.net_value);
     f['flow.basis'] = raw.brokers.basis;
     f['flow.top_buyers'] = ranked.filter((r) => r.net_value > 0).slice(0, 5);
-    f['flow.top_sellers'] = ranked.reverse().filter((r) => r.net_value < 0).slice(0, 5);
+    f['flow.top_sellers'] = [...ranked].reverse().filter((r) => r.net_value < 0).slice(0, 5);
   }
   if (raw.foreign) {
-    const rows = [...raw.foreign].sort((a, b) => a.date.localeCompare(b.date)).slice(-20);
-    f['flow.foreign_net_20d'] = sum(rows.map((r) => r.foreign_net_value));
-    f['flow.foreign_buy_days_20d'] = rows.filter((r) => (r.foreign_net_value || 0) > 0).length;
-    series.foreign = rows.map((r) => ({ date: r.date, value: r.foreign_net_value || 0 }));
+    const rows = byDate(raw.foreign);
+    const l20 = tail(rows, 20), l60 = tail(rows, 60);
+    f['flow.foreign_net_20d'] = sum(l20.map((r) => r.foreign_net_value));
+    f['flow.foreign_net_60d'] = sum(l60.map((r) => r.foreign_net_value));
+    f['flow.foreign_buy_days_20d'] = l20.filter((r) => (r.foreign_net_value || 0) > 0).length;
+    let run = 0;
+    series.foreign = l60.map((r) => ({ date: r.date, value: r.foreign_net_value || 0, cumulative: (run += r.foreign_net_value || 0) }));
   }
-  if (raw.accum === null) {
-    f['flow.top5_accum_pct_last'] = 'needs the Analyst plan';
-  } else if (raw.accum?.length) {
-    const rows = [...raw.accum].sort((a, b) => a.date.localeCompare(b.date));
-    f['flow.top5_accum_pct_last'] = round(rows.at(-1).top5_pct);
-    f['flow.top5_accum_days_10'] = rows.slice(-10).filter((r) => (r.top5_net_value || 0) > 0).length;
+  if (raw.accum === null) f['flow.top5_accum_pct_last'] = 'needs the Analyst plan';
+  else if (raw.accum?.length) {
+    const rows = byDate(raw.accum);
+    f['flow.top5_accum_pct_last'] = round(last(rows).top5_pct);
+    f['flow.top5_accum_days_10'] = tail(rows, 10).filter((r) => (r.top5_net_value || 0) > 0).length;
   }
-
-  // Ownership
   if (raw.holders) {
-    f['own.holders_1pct'] = [...raw.holders].sort((a, b) => b.stake_pct - a.stake_pct)
+    f['own.holders_1pct'] = [...raw.holders].sort((a, b) => b.stake_pct - a.stake_pct).slice(0, 12)
       .map((h) => ({ name: h.name, stake_pct: h.stake_pct, residency: h.residency || null }));
+    f['own.top_holder_pct'] = f['own.holders_1pct'][0]?.stake_pct ?? null;
   }
   if (raw.composition) {
-    const rows = raw.composition.filter((r) => r.foreign_issued_pct !== null).sort((a, b) => a.date.localeCompare(b.date));
+    const rows = byDate(raw.composition.filter((r) => r.foreign_issued_pct !== null));
     if (rows.length) {
-      f['own.foreign_pct'] = rows.at(-1).foreign_issued_pct;
-      f['own.foreign_pct_date'] = rows.at(-1).date;
-      if (rows.length > 3) {
-        f['own.foreign_pct_3m_ago'] = rows.at(-4).foreign_issued_pct;
-        f['own.foreign_change_3m_pp'] = round(rows.at(-1).foreign_issued_pct - rows.at(-4).foreign_issued_pct);
-      }
-      series.foreignShare = rows.slice(-12).map((r) => ({ date: r.date, value: r.foreign_issued_pct }));
+      f['own.foreign_pct'] = last(rows).foreign_issued_pct;
+      f['own.foreign_pct_date'] = last(rows).date;
+      if (rows.length > 3) f['own.foreign_change_3m_pp'] = round(last(rows).foreign_issued_pct - rows[rows.length - 4].foreign_issued_pct);
+      if (rows.length > 12) f['own.foreign_change_12m_pp'] = round(last(rows).foreign_issued_pct - rows[rows.length - 13].foreign_issued_pct);
+      series.foreignShare = tail(rows, 24).map((r) => ({ date: r.date, value: r.foreign_issued_pct }));
     }
   }
   if (raw.insiders) {
-    const cutoff = new Date(new Date(raw.as_of + 'T00:00:00Z').getTime() - 365 * 86400000).toISOString().slice(0, 10);
+    const cutoff = new Date(new Date(asOf + 'T00:00:00Z').getTime() - 365 * 86400000).toISOString().slice(0, 10);
     const rows = raw.insiders.filter((r) => (r.transaction_date_from || r.filing_date || '') >= cutoff);
     f['own.insider_buys_12m'] = rows.filter((r) => r.side === 'buy').length;
     f['own.insider_sells_12m'] = rows.filter((r) => r.side === 'sell').length;
     f['own.insider_net_value_12m'] = sum(rows.filter((r) => r.side === 'buy' || r.side === 'sell').map((r) => (r.value || 0) * (r.side === 'buy' ? 1 : -1)));
+    series.insiders = byDate(rows, 'transaction_date_from').reverse().slice(0, 8)
+      .map((r) => ({ date: r.transaction_date_from || r.filing_date, name: r.holder || '', role: r.holder_role || '', side: r.side, value: r.value }));
   }
+  return { facts: f, series };
+}
 
-  // Financials
-  if (raw.snapshot) {
-    for (const r of raw.snapshot) {
-      f['fin.' + r.field] = r.value;
-      if (r.field === 'profitability.roe_pct' && r.period) f['fin.period'] = r.period;
-    }
-  }
+// ---------------------------------------------------------------- Financials
+
+const REVENUE_LINES = ['SalesAndRevenue', 'InterestIncome']; // a bank files interest income instead of sales
+const NET_INCOME_LINE = 'ProfitLossAttributableToParentEntity';
+const quarterName = (p) => p.replace('FY', 'Q4');
+
+export function buildFinancials(raw) {
+  const f = snapshotFacts(raw.snapshot);
+  const series = {};
   if (raw.statements) {
     const q = new Map();
     for (const r of raw.statements) {
       if (r.period_type !== 'quarter' || r.value === null) continue;
       const isRev = REVENUE_LINES.includes(r.line_id);
       if (!isRev && r.line_id !== NET_INCOME_LINE) continue;
-      const row = q.get(r.period_end) || { period: r.period.replace('FY', 'Q4'), period_end: r.period_end };
+      const row = q.get(r.period_end) || { period: quarterName(r.period), period_end: r.period_end };
       row[isRev ? 'revenue' : 'net_income'] = r.value;
       q.set(r.period_end, row);
     }
-    f['fin.quarters'] = [...q.values()].sort((a, b) => a.period_end.localeCompare(b.period_end)).slice(-8);
+    series.quarters = tail([...q.values()].sort((a, b) => a.period_end.localeCompare(b.period_end)), 12);
+    f['fin.quarters'] = tail(series.quarters, 8);
+  }
+  if (raw.history) {
+    const hist = {};
+    for (const r of byDate(raw.history, 'period_end')) {
+      if (r.value === null) continue;
+      (hist[r.field] ||= []).push({ period: quarterName(r.period), value: round(r.value) });
+    }
+    series.history = Object.fromEntries(Object.entries(hist).map(([k, v]) => [k, tail(v, 12)]));
   }
   if (raw.dividends) {
-    f['fin.dividends'] = [...raw.dividends].filter((r) => r.ex_date).sort((a, b) => a.ex_date.localeCompare(b.ex_date)).slice(-4)
-      .map((r) => ({ ex_date: r.ex_date, dps: r.dps }));
+    series.dividends = tail(byDate(raw.dividends.filter((r) => r.ex_date), 'ex_date'), 8).map((r) => ({ ex_date: r.ex_date, dps: r.dps }));
+    f['fin.dividends'] = tail(series.dividends, 4);
   }
-
-  // Macro
-  series.macro = {};
-  for (const sid of raw.drivers) {
-    const rows = (raw['macro:' + sid] || []).filter((r) => r.value !== null).sort((a, b) => a.date.localeCompare(b.date));
-    if (!rows.length) continue;
-    const lv = rows.at(-1).value;
-    const fv = rows[0].value;
-    f[`macro.${sid}.last`] = lv;
-    f[`macro.${sid}.date`] = rows.at(-1).date;
-    if (RATE_LIKE.test(sid)) f[`macro.${sid}.change_6m_pp`] = round(lv - fv);
-    else f[`macro.${sid}.change_6m_pct`] = change(lv, fv);
-    series.macro[sid] = { name: MACRO_NAMES[sid] || sid, rows: rows.map((r) => ({ date: r.date, value: r.value })) };
+  if (raw.metrics?.fields) {
+    series.metrics = raw.metrics.fields.filter((m) => m.value !== null && m.field.startsWith('m:'))
+      .map((m) => ({ label: m.label, value: round(m.value), unit: m.unit, basis: m.basis }));
+    f['fin.industry_profile'] = raw.metrics.profile;
+    f['fin.industry_metrics'] = series.metrics.slice(0, 12);
   }
-
-  return { ticker: raw.ticker, as_of: raw.as_of, drivers: raw.drivers, facts: f, series };
+  return { facts: f, series };
 }
 
-// The instruction and shape the model gets for the view. The model sees the facts only, never raw rows.
-export const SYSTEM = 'You are an analyst\'s desk for Indonesian stocks. Use only the facts given. Cite each number by its fact key in square brackets, '
-  + 'for example [fin.valuation.pe]. If a fact you need is missing, say so. Money is in IDR. Be sceptical: choose buy only when at least four '
-  + 'panels point the same way, and say high confidence only when all five do. This is not investment advice.';
+// ---------------------------------------------------------------- Valuation and peers
 
-export function viewPrompt(desk) {
+const PEER_COLUMNS = ['market_cap', 'enterprise_value', 'ev_ebitda', 'pe', 'pb'];
+
+export function buildValuation(raw, ticker) {
+  const f = valuationFacts(raw.valuation);
+  const snap = {};
+  for (const r of raw.peer_snapshot || []) (snap[r.ticker] ||= {})[r.field] = r.value;
+  const rows = (raw.peers || []).map((p) => {
+    const row = { ticker: p.ticker, template: p.template };
+    for (const k of PEER_COLUMNS) row[k] = p.values?.[k]?.value ?? null;
+    const s = snap[p.ticker] || {};
+    row.roe_pct = s['profitability.roe_pct'] ?? null;
+    row.dividend_yield_pct = s['dividend.yield_ttm_pct'] ?? null;
+    row.revenue_yoy_pct = s['growth.revenue_yoy_pct'] ?? null;
+    row.net_margin_pct = s['profitability.net_margin_pct'] ?? null;
+    return row;
+  });
+  const cols = [...PEER_COLUMNS, 'roe_pct', 'dividend_yield_pct', 'revenue_yoy_pct', 'net_margin_pct'];
+  const others = rows.filter((r) => r.ticker !== ticker);
+  const self = rows.find((r) => r.ticker === ticker);
+  const medians = Object.fromEntries(cols.map((k) => [k, round(median(others.map((r) => (k === 'pe' && r[k] < 0 ? null : r[k]))), 4)]));
+  f['val.peer_count'] = others.length;
+  f['val.peer_median'] = medians;
+  if (self) {
+    // Where the company sits among its peers: 0 = lowest, 100 = highest.
+    f['val.peer_rank_pct'] = Object.fromEntries(cols.filter((k) => self[k] !== null).map((k) => {
+      const vals = others.map((r) => r[k]).filter((v) => v !== null);
+      return [k, vals.length ? round((100 * vals.filter((v) => v < self[k]).length) / vals.length, 0) : null];
+    }));
+    for (const k of ['ev_ebitda', 'pe', 'pb']) {
+      if (self[k] !== null && medians[k]) f[`val.${k}_vs_peers_pct`] = change(self[k], medians[k]);
+    }
+  }
+  return { facts: f, series: { peers: rows, medians } };
+}
+
+// ---------------------------------------------------------------- Macro, tied to the company's theme
+
+const LEVEL_UNITS = new Set(['pct', 'bps']); // rates and yields change in points; prices and indexes in percent
+const changeOf = (unit, a, b) => (a === null || b === null || b === undefined ? null : LEVEL_UNITS.has(unit) ? round(a - b) : change(a, b));
+
+export function buildMacro(raw, context) {
+  const { drivers, why, basis, label } = context;
+  const f = { 'macro.basis': basis, 'macro.theme': label, 'macro.why': why };
+  const stock = byDate(raw.prices || []).filter((b) => b.close).map((b) => ({ date: b.date, value: b.close }));
+  const series = { drivers: [] };
+  for (const sid of drivers) {
+    const rows = byDate((raw[`macro:${sid}`] || []).filter((r) => r.value !== null));
+    if (!rows.length) continue;
+    const unit = rows[0].unit;
+    const lv = last(rows);
+    const d = new Date(lv.date + 'T00:00:00Z');
+    const ago = (days) => {
+      const cut = new Date(d.getTime() - days * 86400000).toISOString().slice(0, 10);
+      return [...rows].reverse().find((r) => r.date <= cut)?.value ?? null;
+    };
+    // How closely the stock moved with it: changes per week for a daily or weekly series, per month otherwise.
+    const gaps = rows.slice(1).map((r, i) => (new Date(r.date) - new Date(rows[i].date)) / 86400000).sort((x, y) => x - y);
+    const daily = (gaps[Math.floor(gaps.length / 2)] ?? 31) <= 8;
+    const period = daily ? 'W' : 'M';
+    const sMap = resample(stock, period), mMap = resample(rows, period);
+    const keys = [...mMap.keys()].filter((k) => sMap.has(k));
+    const window = daily ? tail(keys, 53) : tail(keys, 25);
+    const a = [], b = [];
+    for (let i = 1; i < window.length; i++) {
+      const [k0, k1] = [window[i - 1], window[i]];
+      a.push(sMap.get(k1) / sMap.get(k0) - 1);
+      b.push(LEVEL_UNITS.has(unit) ? mMap.get(k1) - mMap.get(k0) : mMap.get(k1) / mMap.get(k0) - 1);
+    }
+    const corr = round(correlation(a, b));
+    const key = `macro.${sid}`;
+    Object.assign(f, {
+      [`${key}.last`]: lv.value, [`${key}.date`]: lv.date, [`${key}.unit`]: unit,
+      [`${key}.change_6m`]: changeOf(unit, lv.value, ago(182)), [`${key}.change_1y`]: changeOf(unit, lv.value, ago(365)),
+      [`${key}.corr_with_stock`]: corr, [`${key}.corr_basis`]: `${a.length} ${daily ? 'weekly' : 'monthly'} changes`,
+    });
+    const show = daily ? rows.filter((r) => r.date >= new Date(d.getTime() - 365 * 86400000).toISOString().slice(0, 10)) : rows;
+    const stockShow = stock.filter((s) => s.date >= show[0].date);
+    series.drivers.push({ id: sid, name: MACRO_NAMES[sid] || sid, unit, corr, corr_basis: f[`${key}.corr_basis`],
+      rows: show.map((r) => ({ date: r.date, value: r.value })), stock: stockShow });
+  }
+  return { facts: f, series };
+}
+
+// ---------------------------------------------------------------- Company
+
+export function buildCompany(raw) {
+  const p = raw.profile || {};
+  const f = {
+    'co.listing_date': p.listing_date ?? null, 'co.board': p.board ?? null, 'co.registrar': p.registrar ?? null,
+    'co.ipo_price': p.ipo_price ?? null, 'co.ipo_proceeds': p.ipo_proceeds ?? null, 'co.ipo_shares': p.ipo_shares ?? null,
+    'co.beneficial_owners': p.beneficial_owners || [], 'co.indexes': (p.memberships || []).map((m) => m.index_code || m.name),
+    'co.subsidiary_count': (p.subsidiaries || []).length,
+  };
+  const people = (p.executives || []).map((e) => ({ name: e.name, role: e.role, body: e.body, independent: e.independent }));
+  return {
+    facts: f,
+    series: {
+      description: p.business_description_id || p.business_description || '',
+      directors: people.filter((e) => e.body === 'directors'),
+      commissioners: people.filter((e) => e.body === 'commissioners'),
+      subsidiaries: [...(p.subsidiaries || [])].sort((a, b) => (b.ownership_pct || 0) - (a.ownership_pct || 0)).slice(0, 15)
+        .map((s) => ({ name: s.name, business: s.business, ownership_pct: s.ownership_pct })),
+      insider_holdings: (p.insider_holdings || []).slice(0, 10),
+      underwriters: p.ipo_underwriters || [],
+      events: byDate(raw.events || []).map((e) => ({ type: e.type, date: e.ex_date || e.date, amount: e.amount, currency: e.currency, ratio: e.ratio, price: e.price })),
+      actions: byDate(raw.actions || [], 'ex_date').reverse().map((a) => ({ type: a.type, ex_date: a.ex_date, status: a.status, ratio: a.ratio ?? null })),
+    },
+  };
+}
+
+export const BUILDERS = {
+  overview: (raw) => buildOverview(raw),
+  technicals: (raw) => buildTechnicals(raw),
+  flow: (raw) => buildFlow(raw),
+  financials: (raw) => buildFinancials(raw),
+  valuation: (raw, ctx) => buildValuation(raw, ctx.ticker),
+  macro: (raw, ctx) => buildMacro(raw, ctx.macro),
+  company: (raw) => buildCompany(raw),
+};
+
+// ---------------------------------------------------------------- The view
+
+export const SYSTEM = 'You are an equity analyst\'s desk for Indonesian stocks. Use only the facts given. Cite each number by its fact key in square '
+  + 'brackets, for example [val.ev_ebitda]. If a fact you need is missing, say so. Money is in IDR. Be sceptical: choose buy only when at least '
+  + 'four of the six areas point the same way, and say high confidence only when all six do. This is not investment advice.';
+
+export function viewPrompt(ticker, company, facts, asOf) {
   return 'Write the view in exactly this shape, plain text, no markdown:\n'
     + 'Thesis: <one sentence>\n'
-    + 'Evidence:\n- <one number, its fact key in square brackets, and its date>\n- <five lines in all, at least one from each of trend, flow, ownership, financials and macro>\n'
+    + 'Evidence:\n- <one number, its fact key in square brackets, and its date>\n'
+    + '- <six lines in all, one from each area: price and technicals, flow and ownership, financials, valuation against peers, macro, and the company>\n'
     + 'What would change my mind:\n- <a condition with a number>\n- <a condition with a number>\n'
     + 'Stance: <none | watch | buy on weakness | buy>\nConfidence: <low | medium | high>\n'
-    + `Not investment advice. Data as of ${desk.as_of}.\n\n`
-    + `Ticker: ${desk.ticker}. Data as of ${desk.as_of}. Macro drivers: ${desk.drivers.join(', ')}.\n\nFacts:\n${JSON.stringify(desk.facts)}`;
+    + `Not investment advice. Data as of ${asOf}.\n\n`
+    + `Company: ${ticker}, ${company.name} (${company.sub_industry || company.industry}). Data as of ${asOf}.\n\nFacts:\n${JSON.stringify(facts)}`;
 }

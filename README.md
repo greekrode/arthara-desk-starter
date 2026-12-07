@@ -1,14 +1,31 @@
 # Alpha Desk starter
 
-A five-panel stock desk for Indonesian (IDX) tickers, on [Arthara](https://arthara.id/api) data, that you deploy as your own website on Cloudflare's free plan.
+A company-level stock desk for every Indonesian (IDX) listed company, on [Arthara](https://arthara.id/api) data, that you deploy as your own website on Cloudflare's free plan.
 
-Search any of the 900-plus listed companies by code or name (or browse them all by sector) and the desk answers five questions from data: **Trend** (is the price going somewhere?), **Flow** (who is buying and selling?), **Ownership** (who owns it?), **Financials** (is it earning its price?) and **Macro** (what moves it from outside?). **Write the view** asks an AI model for a short view built only from those facts, each number cited by its key. Not investment advice.
+Search any of the 900-plus listed companies by code, name or theme, or browse them all by sector. Each company gets eight tabs:
 
-![The desk for ICBP](docs/desk.png)
+| Tab | What it shows |
+|---|---|
+| Overview | price with 50- and 200-day averages, returns, the business in numbers, what the company does |
+| Technicals | Bollinger bands, RSI, MACD, volume, beta, volatility, drawdown, returns against the IHSG and the sector, Wyckoff phase |
+| Flow & ownership | brokers, foreign flow, holders, foreign share, insider trades |
+| Financials | quarterly revenue and profit, margins, cash flow and balance sheet (or bank health), dividends, industry figures |
+| Valuation | market cap to enterprise value, EV/EBITDA and every other multiple against peers, a sortable peer table, a value-against-return scatter |
+| Macro | the outside series that move the company's theme or industry, and how closely the stock moved with each |
+| Company | business description, boards, subsidiaries, IPO, index lists, calendar |
+| The view | an AI model writes a short view from every tab's facts only, each number cited by its key |
+
+Not investment advice.
+
+![The Overview tab for PTBA](docs/desk.png)
+
+| Valuation against theme peers | Macro tied to the theme |
+|---|---|
+| ![Valuation](docs/valuation.png) | ![Macro](docs/macro.png) |
 
 ## What you need
 
-- An Arthara API key: [arthara.id/api](https://arthara.id/api) (Investor plan or above for the daily use this desk makes; one ticker costs about 13 calls, cached for 10 minutes).
+- An Arthara API key: [arthara.id/api](https://arthara.id/api). Investor works; Analyst adds themes (theme-based macro and peers), Wyckoff phases, broker accumulation and bigger batches. A tab costs 3 to 8 calls the first time, then nothing for 10 minutes.
 - A free Cloudflare account: [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
 - Node.js 20 or newer.
 
@@ -45,15 +62,16 @@ browser ──► Cloudflare Worker ──► data.arthara.id   (your key stays 
    └── public/   └──► Workers AI                    (writes the view from the facts)
 ```
 
-- `src/arthara.js` calls the API (two at a time, waits when rate limited, follows pages).
-- `src/facts.js` turns rows into named facts. The model never computes a number.
-- `src/worker.js` serves `/api/tickers`, `/api/desk/:ticker` and `/api/view/:ticker`; everything else is the page in `public/`.
+- `src/arthara.js` calls the API: one fetcher per tab, two calls at a time, shared answers for 10 minutes.
+- `src/themes.js` says which macro series move which theme or industry, and why.
+- `src/indicators.js` and `src/facts.js` turn rows into named facts. The model never computes a number.
+- `src/worker.js` serves `/api/tickers`, `/api/desk/:ticker/:tab` and `/api/view/:ticker`; everything else is the page in `public/`.
 
-Settings in `wrangler.jsonc`: `VISITOR_LIMIT` and `TOTAL_LIMIT` cap fresh desks a minute (cache hits are free) so a shared address cannot run through your plan; the default fits the Investor plan. Remove the `ai` block if you do not want Workers AI (the page then offers the prompt to copy into your own assistant). Which macro series each kind of company gets is `DRIVER_RULES` in `src/arthara.js`.
+Settings in `wrangler.jsonc`: `VISITOR_LIMIT` and `TOTAL_LIMIT` cap fresh work a minute, counted in Arthara calls (cache hits are free), so a shared address cannot run through your plan; the default fits the Investor plan. Remove the `ai` block if you do not want Workers AI (the page then offers the prompt to copy into your own assistant). Which macro series each theme or industry gets is in `src/themes.js`.
 
 ## Costs
 
-Cloudflare's free plan gives 100,000 Worker requests a day and 10,000 Workers AI neurons a day (a view uses about 150). Arthara calls count against your plan; the 10-minute cache means a refresh within that time costs nothing.
+Cloudflare's free plan gives 100,000 Worker requests a day and 10,000 Workers AI neurons a day (a view uses a few hundred). Arthara calls count against your plan; the 10-minute cache means a refresh within that time costs nothing.
 
 ## Licence
 

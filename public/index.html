@@ -6,16 +6,13 @@
   <title>Alpha Desk</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div class="wrap">
-    <header class="top">
-      <div class="head-text">
-        <h1 class="title">Alpha Desk</h1>
-        <div class="status" id="status">Five questions about one stock, answered from data.</div>
-      </div>
+  <header class="bar">
+    <div class="bar-in">
+      <a class="brand" href="/" aria-label="Alpha Desk home"><span class="mark" aria-hidden="true"></span>Alpha Desk</a>
       <form class="controls" id="pick" autocomplete="off">
         <div class="search">
           <input class="field" id="ticker" name="ticker" role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list"
@@ -23,21 +20,27 @@
           <ul class="results" id="results" role="listbox" hidden></ul>
         </div>
         <button class="btn" id="browse" type="button" aria-controls="results">All tickers</button>
-        <button class="btn primary" id="refresh" type="submit">Load</button>
       </form>
-    </header>
+    </div>
+  </header>
+
+  <div class="wrap">
     <div class="recent" id="recent" aria-label="Recent tickers"></div>
 
-    <section class="card" aria-label="Key figures"><div class="kpis" id="kpis"></div></section>
+    <section class="hero card" id="hero" aria-live="polite"></section>
+    <section class="card kpis" id="kpis" aria-label="Key figures"></section>
 
-    <main class="grid" style="margin-top: var(--gap)">
-      <section class="card span-7" id="trend"></section>
-      <section class="card span-5" id="flow"></section>
-      <section class="card span-4" id="ownership"></section>
-      <section class="card span-5" id="financials"></section>
-      <section class="card span-3" id="macro"></section>
-      <section class="card span-12" id="view"></section>
-    </main>
+    <nav class="tabs" role="tablist" aria-label="Desk sections" id="tabs">
+      <button role="tab" data-tab="overview">Overview</button>
+      <button role="tab" data-tab="technicals">Technicals</button>
+      <button role="tab" data-tab="flow">Flow &amp; ownership</button>
+      <button role="tab" data-tab="financials">Financials</button>
+      <button role="tab" data-tab="valuation">Valuation</button>
+      <button role="tab" data-tab="macro">Macro</button>
+      <button role="tab" data-tab="company">Company</button>
+      <button role="tab" data-tab="view">The view</button>
+    </nav>
+    <main id="panel" role="tabpanel" tabindex="-1"></main>
 
     <footer>
       <span>Not investment advice. Data from Arthara (arthara.id/api). Every number shows the date it is as of.</span>

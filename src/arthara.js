@@ -1,7 +1,8 @@
-// The Arthara data API client and the one function that fetches every panel's rows for one ticker.
-// Runs on the Worker only: the API key never reaches the browser.
+// The Arthara data API client and the fetchers behind each tab. Runs on the Worker only: the key never reaches the browser.
+// Each tab is a section with its own fetcher, so opening one tab spends only that tab's calls.
 
 const BASE = 'https://data.arthara.id/v1';
+const TEN_MINUTES = 600_000;
 
 export class ArtharaError extends Error {
   constructor(code, message) {
@@ -12,43 +13,55 @@ export class ArtharaError extends Error {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** One call. Returns the whole answer, { data, meta }. Waits and retries when the plan's rate is exceeded. */
-async function call(env, log, path, params = {}) {
-  const url = new URL(BASE + path);
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${env.ARTHARA_API_KEY}`, Accept: 'application/json' } });
-    const body = await res.json();
-    const code = body?.error?.code;
-    if (res.status === 429 && code !== 'cooldown' && attempt < 2) {
-      await sleep(Math.min(Number(res.headers.get('Retry-After')) || 2, 5) * 1000);
-      continue;
+// Answers kept in the Worker's memory for 10 minutes, so two tabs that need the same rows (prices, the snapshot)
+// share one call while the Worker stays warm.
+const memo = new Map();
+
+/** A client for one request: every call it makes is logged with its date and cost, for the page's Calls list. */
+export function client(env) {
+  const log = [];
+  async function call(path, params = {}) {
+    const url = new URL(BASE + path);
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+    const key = url.toString();
+    const hit = memo.get(key);
+    if (hit && Date.now() - hit.at < TEN_MINUTES) {
+      log.push({ path, as_of: hit.body.meta?.as_of ?? null, cost: 0, cached: true });
+      return hit.body;
     }
-    if (body.error) throw new ArtharaError(code, body.error.message);
-    log.push({ path, as_of: body.meta?.as_of ?? null, cost: body.meta?.cost ?? null });
-    return body;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${env.ARTHARA_API_KEY}`, Accept: 'application/json' } });
+      const body = await res.json();
+      const code = body?.error?.code;
+      if (res.status === 429 && code !== 'cooldown' && attempt < 2) {
+        await sleep(Math.min(Number(res.headers.get('Retry-After')) || 2, 5) * 1000);
+        continue;
+      }
+      if (body.error) throw new ArtharaError(code, body.error.message);
+      log.push({ path, as_of: body.meta?.as_of ?? null, cost: body.meta?.cost ?? null });
+      memo.set(key, { at: Date.now(), body });
+      if (memo.size > 250) memo.delete(memo.keys().next().value);
+      return body;
+    }
+    throw new ArtharaError('rate_limited', 'still limited after retries');
   }
-  throw new ArtharaError('rate_limited', 'still limited after retries');
+  /** Every row of a paged answer, following meta.next_cursor (each page is a call). */
+  async function all(path, params, pages = 4) {
+    let rows = [];
+    let cursor;
+    for (let i = 0; i < pages; i++) {
+      const body = await call(path, { ...params, cursor });
+      rows = rows.concat(body.data);
+      cursor = body.meta?.next_cursor;
+      if (!cursor) break;
+    }
+    return rows;
+  }
+  return { call, all, log };
 }
 
-/** Every row of a paged answer, following meta.next_cursor (each page is a call). */
-async function all(env, log, path, params, pages = 4) {
-  let rows = [];
-  let cursor;
-  for (let i = 0; i < pages; i++) {
-    const body = await call(env, log, path, { ...params, cursor });
-    rows = rows.concat(body.data);
-    cursor = body.meta?.next_cursor;
-    if (!cursor) break;
-  }
-  return rows;
-}
-
-const day = (d) => d.toISOString().slice(0, 10);
-const back = (d, n) => day(new Date(d.getTime() - n * 86400000));
-
-/** Run tasks two at a time: the Investor plan allows two calls in flight. */
-async function pool(tasks, size = 2) {
+/** Run tasks two at a time (the Investor plan allows two calls in flight). A failed task carries its error. */
+export async function pool(tasks, size = 2) {
   const out = new Array(tasks.length);
   let next = 0;
   await Promise.all(Array.from({ length: size }, async () => {
@@ -64,110 +77,162 @@ async function pool(tasks, size = 2) {
   return out;
 }
 
-export const SNAPSHOT_FIELDS = [
-  'valuation.pe', 'valuation.pb', 'profitability.roe_pct', 'profitability.net_margin_pct', 'growth.revenue_yoy_pct',
-  'growth.net_income_yoy_pct', 'leverage.net_debt_to_equity', 'dividend.yield_ttm_pct', 'dividend.years_without_cut',
-  'bank.nim_pct', 'bank.casa_ratio_pct', 'bank.cost_of_credit_pct', 'bank.loan_growth_pct', 'bank.ldr_pct',
-];
-
-/** Every listed company (one call): code, name, sector and industry. Delisted companies are left out. */
-export async function fetchTickers(env) {
-  const rows = await all(env, [], '/tickers', { limit: 1000 });
-  return rows
-    .filter((r) => r.status !== 'delisted')
-    .map((r) => ({
-      ticker: r.ticker, name: r.name, sector: r.sector_name, industry: r.industry_name, industry_code: r.industry_code,
-      sub_industry: r.sub_industry_name, board: r.board, status: r.status,
-    }))
-    .sort((a, b) => a.ticker.localeCompare(b.ticker));
+/** Named tasks in, { name: rows } and { name: error } out: one failed call breaks one panel, not the tab. */
+async function gather(named) {
+  const names = Object.keys(named);
+  const results = await pool(names.map((n) => named[n]));
+  const raw = {}, errors = {};
+  names.forEach((n, i) => (results[i].ok ? (raw[n] = results[i].value) : (errors[n] = results[i].error)));
+  return { raw, errors };
 }
 
-// The outside series that move each kind of business, chosen from the company's IDX-IC industry code
-// (first letter = sector, then industry). The most specific match wins. Edit to taste: any /macro/series id works.
-const DRIVER_RULES = [
-  ['G11', ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor']], // banks
-  ['G', ['id.gov_bond_yield.10y', 'id.policy_rate', 'fx.jisdor']], // other financials
-  ['A12', ['commodity.coal_newcastle', 'commodity.coal_ici1', 'fx.jisdor']], // coal
-  ['A1', ['commodity.brent_crude', 'fx.jisdor']], // oil and gas
-  ['B14', ['commodity.nickel', 'commodity.gold', 'fx.jisdor']], // metals and mining
-  ['B', ['id.manufacturing_pmi', 'fx.jisdor']], // other materials
-  ['D23', ['commodity.palm_oil', 'fx.jisdor']], // plantations
-  ['D', ['id.cpi.yoy', 'fx.jisdor']], // food, drink, staples
-  ['E', ['id.consumer_confidence', 'id.cpi.yoy', 'fx.jisdor']], // cars, retail, leisure, media
-  ['H', ['id.policy_rate', 'id.gov_bond_yield.10y']], // property
-  ['I', ['us.gov_bond_yield.10y', 'id.gov_bond_yield.10y']], // technology
-  ['C', ['id.manufacturing_pmi', 'fx.jisdor']], // industrials
-];
-export const DEFAULT_DRIVERS = ['id.gov_bond_yield.10y', 'fx.jisdor'];
-export const driversFor = (industryCode = '') =>
-  DRIVER_RULES.filter(([code]) => industryCode.startsWith(code)).sort((a, b) => b[0].length - a[0].length)[0]?.[1] || DEFAULT_DRIVERS;
+/** null instead of an error when the data needs a higher plan, so the page can say so. */
+const optional = (p) => p.catch((e) => { if (e.code === 'plan_upgrade_required') return null; throw e; });
 
-export const MACRO_NAMES = {
-  'id.policy_rate': 'BI policy rate',
-  'id.gov_bond_yield.10y': 'Indonesia 10-year bond yield',
-  'us.gov_bond_yield.10y': 'US 10-year Treasury yield',
-  'fx.jisdor': 'USD/IDR (JISDOR)',
-  'id.cpi.yoy': 'Inflation, year on year',
-  'id.consumer_confidence': 'Consumer confidence index',
-  'id.manufacturing_pmi': 'Manufacturing PMI',
-  'commodity.coal_newcastle': 'Newcastle coal, US$/t',
-  'commodity.coal_ici1': 'Indonesian Coal Index 1, US$/t',
-  'commodity.brent_crude': 'Brent crude, US$/barrel',
-  'commodity.nickel': 'Nickel, US$/t',
-  'commodity.gold': 'Gold, US$/oz',
-  'commodity.palm_oil': 'Crude palm oil, per tonne',
-};
+const day = (d) => d.toISOString().slice(0, 10);
+const back = (n) => day(new Date(Date.now() - n * 86400000));
+const ahead = (n) => day(new Date(Date.now() + n * 86400000));
 
-/** Every panel's raw rows for one ticker: about 13 calls. A panel whose call fails carries its error instead. */
-export async function fetchDesk(env, ticker, industryCode) {
-  const log = [];
-  const prices = await all(env, log, '/prices/daily', { ticker, from: back(new Date(), 190), adjusted: true, limit: 250 });
-  if (!prices.length) throw new ArtharaError('no_data', `no prices for ${ticker}`);
-  prices.sort((a, b) => a.date.localeCompare(b.date));
-  const D = new Date(prices.at(-1).date + 'T00:00:00Z');
-  const drivers = driversFor(industryCode);
+// ---------------------------------------------------------------- the list of companies and their themes
 
-  const brokers = async () => {
-    try {
-      const rows = await all(env, log, '/broker-summary', { ticker, granularity: 'period', from: back(D, 30), to: day(D), limit: 250 });
-      return { basis: 'period', rows: rows.map((r) => ({ broker: r.broker_code, net_value: r.net_value })) };
-    } catch (e) {
-      if (e.code !== 'plan_upgrade_required') throw e;
-      // Below the Analyst plan: the daily rows, summed per broker over the same window.
-      const rows = await all(env, log, '/broker-summary', { ticker, granularity: 'daily', from: back(D, 30), to: day(D), limit: 250 }, 8);
-      const sum = new Map();
-      for (const r of rows) sum.set(r.broker_code, (sum.get(r.broker_code) || 0) + (r.net_value || 0));
-      return { basis: 'daily, summed', rows: [...sum].map(([broker, net_value]) => ({ broker, net_value })) };
-    }
-  };
-  const accum = async () => {
-    try {
-      return await all(env, log, '/broker-flow/accumulation', { ticker, from: back(D, 30), to: day(D), limit: 250 });
-    } catch (e) {
-      if (e.code === 'plan_upgrade_required') return null;
-      throw e;
-    }
-  };
+/** Every listed company, and its Arthara themes when the plan includes them (Analyst and up: 2 + one call per theme). */
+export async function fetchCompanies(env, { themes: withThemes = true } = {}) {
+  const c = client(env);
+  const rows = (await c.all('/tickers', { limit: 1000 })).filter((r) => r.status !== 'delisted');
+  const companies = rows.map((r) => ({
+    ticker: r.ticker, name: r.name, sector: r.sector_name, sector_code: r.sector_code, industry: r.industry_name,
+    industry_code: r.industry_code, sub_industry: r.sub_industry_name, sub_industry_code: r.sub_industry_code,
+    board: r.board, status: r.status, listed: r.listing_date, themes: [], theme: null,
+  })).sort((a, b) => a.ticker.localeCompare(b.ticker));
 
-  const names = ['brokers', 'foreign', 'accum', 'holders', 'composition', 'insiders', 'snapshot', 'statements', 'dividends', ...drivers.map((d) => 'macro:' + d)];
-  const tasks = [
-    brokers,
-    () => all(env, log, '/foreign-flow', { ticker, from: back(D, 45), to: day(D), limit: 250 }),
-    accum,
-    () => call(env, log, '/ownership/holders', { ticker, min_stake_pct: 1 }).then((b) => b.data),
-    () => all(env, log, '/ownership/composition', { ticker, limit: 250 }),
-    () => all(env, log, '/ownership/insider-transactions', { ticker, limit: 100 }),
-    () => call(env, log, '/fundamentals/snapshot', { ticker, fields: SNAPSHOT_FIELDS.join(',') }).then((b) => b.data),
-    () => all(env, log, '/fundamentals/statements', { ticker, statement: 'income_statement', period_type: 'quarter', from: back(D, 800) }),
-    () => all(env, log, '/dividends', { ticker, limit: 100 }),
-    ...drivers.map((sid) => () => all(env, log, '/macro/series/' + sid, { from: back(D, 190), limit: 250 })),
-  ];
-  const results = await pool(tasks);
-  const raw = { ticker, as_of: day(D), prices, drivers };
-  const errors = {};
-  names.forEach((n, i) => {
-    if (results[i].ok) raw[n] = results[i].value;
-    else errors[n] = results[i].error;
+  let themes = [];
+  if (!withThemes) return { companies, themes: [], themes_available: false };
+  try {
+    themes = (await c.call('/themes')).data.filter((t) => t.level === 'leaf');
+  } catch (e) {
+    if (e.code !== 'plan_upgrade_required') throw e;
+    return { companies, themes: [], themes_available: false };
+  }
+  const byTicker = new Map(companies.map((x) => [x.ticker, x]));
+  const members = await pool(themes.map((t) => () => c.call(`/themes/${t.slug}/members`)));
+  themes.forEach((t, i) => {
+    if (!members[i].ok) return;
+    const list = members[i].value.data.members;
+    const count = {};
+    for (const m of list) count[m.sector_code] = (count[m.sector_code] || 0) + 1;
+    t.main_sector = Object.entries(count).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    t.size = list.length;
+    for (const m of list) byTicker.get(m.ticker)?.themes.push(t.slug);
   });
-  return { raw, errors, calls: log };
+  const bySlug = new Map(themes.map((t) => [t.slug, t]));
+  for (const co of companies) {
+    // The main theme: one whose members are mostly in the company's own sector, the most specific (smallest) first.
+    const own = co.themes.map((s) => bySlug.get(s)).sort((a, b) =>
+      (b.main_sector === co.sector_code) - (a.main_sector === co.sector_code) || a.size - b.size);
+    co.theme = own[0]?.slug ?? null;
+  }
+  return { companies, themes: themes.map(({ slug, name, parent, size }) => ({ slug, name, parent, size })), themes_available: true };
 }
+
+// ---------------------------------------------------------------- the sections (one per tab)
+
+export const SNAPSHOT_FIELDS = [
+  'income_statement.revenue_ttm', 'income_statement.ebitda_ttm', 'income_statement.profit_to_parent_ttm', 'cash_flow.free_cash_flow_ttm',
+  'cash_flow.operating_cash_flow_ttm', 'cash_flow.capex_ttm', 'balance_sheet.net_debt',
+  'profitability.gross_margin_pct', 'profitability.ebitda_margin_pct', 'profitability.net_margin_pct', 'profitability.roe_pct',
+  'profitability.roa_pct', 'profitability.roic_pct', 'growth.revenue_yoy_pct', 'growth.net_income_yoy_pct', 'growth.revenue_growth_3y_cagr_pct',
+  'leverage.net_debt_to_ebitda', 'leverage.net_debt_to_equity', 'leverage.interest_coverage', 'liquidity.current_ratio',
+  'dividend.yield_ttm_pct', 'dividend.payout_ttm_pct', 'dividend.years_paid', 'risk.beta',
+  'bank.nim_pct', 'bank.loan_growth_pct', 'bank.casa_ratio_pct', 'bank.cost_of_credit_pct', 'bank.ldr_pct', 'industry.npl_gross_pct', 'industry.car_pct',
+];
+const HISTORY_FIELDS = ['profitability.gross_margin_pct', 'profitability.ebitda_margin_pct', 'profitability.net_margin_pct', 'profitability.roe_pct',
+  'leverage.net_debt_to_equity', 'growth.revenue_yoy_quarter_pct'];
+const PEER_FIELDS = ['profitability.roe_pct', 'dividend.yield_ttm_pct', 'growth.revenue_yoy_pct', 'profitability.net_margin_pct'];
+
+// How many tickers one batched call may carry. Plans differ (Investor 3, Analyst 5, Quant 15, Desk 25); the first
+// batch_too_large answer says the number, and it is remembered.
+let batchMax = 25;
+
+/** A batched endpoint called for many tickers, in as many calls as the plan's batch size needs. */
+async function batched(c, path, params, tickers) {
+  for (;;) {
+    const chunks = [];
+    for (let i = 0; i < tickers.length; i += batchMax) chunks.push(tickers.slice(i, i + batchMax));
+    try {
+      const out = [];
+      for (const chunk of chunks) out.push(...(await c.call(path, { ...params, ticker: chunk.join(',') })).data);
+      return out;
+    } catch (e) {
+      const n = Number(/up to (\d+) tickers/.exec(e.message)?.[1]);
+      if (e.code !== 'batch_too_large' || !n || n >= batchMax) throw e;
+      batchMax = n;
+    }
+  }
+}
+
+const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(740), adjusted: true, limit: 1000 }, 1);
+const valuation = (c, ticker) => c.call('/fundamentals/valuation', { ticker }).then((b) => (b.data[0] ? { ...b.data[0], as_of: b.meta?.as_of } : null));
+const snapshot = (c, ticker) => c.call('/fundamentals/snapshot', { ticker, fields: SNAPSHOT_FIELDS.join(',') }).then((b) => b.data);
+const profile = (c, ticker) => c.call(`/companies/${ticker}/profile`).then((b) => b.data);
+
+async function brokers(c, ticker) {
+  const from = back(30), to = back(0);
+  try {
+    const rows = await c.all('/broker-summary', { ticker, granularity: 'period', from, to, limit: 250 });
+    return { basis: 'period', rows: rows.map((r) => ({ broker: r.broker_code, net_value: r.net_value })) };
+  } catch (e) {
+    if (e.code !== 'plan_upgrade_required') throw e;
+    // Below the Analyst plan: the daily rows, summed per broker over the same window.
+    const rows = await c.all('/broker-summary', { ticker, granularity: 'daily', from, to, limit: 250 }, 8);
+    const sum = new Map();
+    for (const r of rows) sum.set(r.broker_code, (sum.get(r.broker_code) || 0) + (r.net_value || 0));
+    return { basis: 'daily, summed', rows: [...sum].map(([broker, net_value]) => ({ broker, net_value })) };
+  }
+}
+
+/** The calls each section makes, roughly: the rate limits charge this much per fresh section. */
+export const SECTION_COST = { overview: 4, technicals: 4, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3 };
+
+export const SECTIONS = {
+  overview: (c, { ticker }) => gather({
+    prices: () => prices(c, ticker), valuation: () => valuation(c, ticker), snapshot: () => snapshot(c, ticker), profile: () => profile(c, ticker),
+  }),
+  technicals: (c, { ticker }) => gather({
+    prices: () => prices(c, ticker),
+    beta: () => c.call('/prices/beta', { ticker }).then((b) => b.data),
+    strength: () => c.call('/prices/relative-strength', { ticker }).then((b) => b.data),
+    wyckoff: () => optional(c.call('/signals/wyckoff', { ticker }).then((b) => b.data[0] ?? null)),
+  }),
+  flow: (c, { ticker }) => gather({
+    brokers: () => brokers(c, ticker),
+    foreign: () => c.all('/foreign-flow', { ticker, from: back(90), to: back(0), limit: 250 }),
+    accum: () => optional(c.all('/broker-flow/accumulation', { ticker, from: back(30), to: back(0), limit: 250 })),
+    holders: () => c.call('/ownership/holders', { ticker, min_stake_pct: 1 }).then((b) => b.data),
+    composition: () => c.all('/ownership/composition', { ticker, limit: 250 }),
+    insiders: () => c.all('/ownership/insider-transactions', { ticker, limit: 100 }),
+  }),
+  financials: (c, { ticker }) => gather({
+    snapshot: () => snapshot(c, ticker),
+    history: () => c.all('/fundamentals/history', { ticker, fields: HISTORY_FIELDS.join(',') }),
+    statements: () => c.all('/fundamentals/statements', { ticker, statement: 'income_statement', period_type: 'quarter', from: back(1200) }),
+    dividends: () => c.all('/dividends', { ticker, limit: 100 }),
+    metrics: () => c.call('/fundamentals/industry-metrics', { ticker }).then((b) => b.data[0] ?? null),
+  }),
+  valuation: (c, { ticker, peers }) => {
+    const list = [ticker, ...peers.filter((p) => p !== ticker)].slice(0, 11);
+    return gather({
+      valuation: () => valuation(c, ticker),
+      peers: () => batched(c, '/fundamentals/valuation', {}, list),
+      peer_snapshot: () => batched(c, '/fundamentals/snapshot', { fields: PEER_FIELDS.join(',') }, list),
+    });
+  },
+  macro: (c, { ticker, drivers }) => gather({
+    prices: () => prices(c, ticker),
+    ...Object.fromEntries(drivers.map((sid) => [`macro:${sid}`, () => c.all(`/macro/series/${sid}`, { from: back(740), limit: 1000 }, 1)])),
+  }),
+  company: (c, { ticker }) => gather({
+    profile: () => profile(c, ticker),
+    events: () => c.all('/calendar/events', { ticker, from: back(30), to: ahead(60), limit: 100 }, 1), // the API allows 92 days
+    actions: () => c.all('/corporate-actions', { ticker, from: back(730), limit: 100 }, 1),
+  }),
+};

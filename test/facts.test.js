@@ -1,108 +1,167 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFacts, viewPrompt } from '../src/facts.js';
+import { buildFinancials, buildFlow, buildMacro, buildOverview, buildTechnicals, buildValuation, viewPrompt } from '../src/facts.js';
+import { atr, bollinger, correlation, macd, maxDrawdown, resample, rsi, sma } from '../src/indicators.js';
+import { MACRO_NAMES, THEME_DRIVERS, driversFor } from '../src/themes.js';
 
-// Seven weeks of weekday closes that rise 10 a day from 1,000, with the panels a desk needs.
-function fixture() {
-  const prices = [];
-  const d = new Date('2026-09-01T00:00:00Z');
-  for (let close = 1000; prices.length < 70; d.setUTCDate(d.getUTCDate() + 1)) {
+const close = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
+
+/** Weekday bars rising 10 a day from 1,000, with a high and low 5 either side. */
+function bars(n = 300, start = '2025-09-01') {
+  const out = [];
+  const d = new Date(start + 'T00:00:00Z');
+  for (let c = 1000; out.length < n; d.setUTCDate(d.getUTCDate() + 1)) {
     if (d.getUTCDay() === 0 || d.getUTCDay() === 6) continue;
-    prices.push({ date: d.toISOString().slice(0, 10), close });
-    close += 10;
+    out.push({ date: d.toISOString().slice(0, 10), open: c, high: c + 5, low: c - 5, close: c, volume: 1000, value: c * 1000 });
+    c += 10;
   }
-  const as_of = prices.at(-1).date;
-  return {
-    ticker: 'TEST', as_of, prices, drivers: ['id.policy_rate', 'fx.jisdor'],
-    brokers: { basis: 'period', rows: [{ broker: 'AA', net_value: 5e9 }, { broker: 'BB', net_value: -2e9 }, { broker: 'CC', net_value: 1e9 }] },
-    foreign: prices.slice(-25).map((p, i) => ({ date: p.date, foreign_net_value: i % 2 ? 1e9 : -5e8 })),
-    accum: null,
-    holders: [{ name: 'B HOLDER', stake_pct: 5 }, { name: 'A HOLDER', stake_pct: 60 }],
-    composition: [10, 11, 12, 13, 14].map((v, i) => ({ date: `2026-0${i + 5}-30`, foreign_issued_pct: v })),
-    insiders: [
-      { side: 'buy', value: 3e9, transaction_date_from: as_of },
-      { side: 'sell', value: 1e9, transaction_date_from: as_of },
-      { side: 'buy', value: 9e9, transaction_date_from: '2020-01-01' },
-    ],
-    snapshot: [{ field: 'valuation.pe', value: 8.5 }, { field: 'profitability.roe_pct', value: 18, period: '2026Q3' }],
-    statements: [
-      { period_type: 'quarter', line_id: 'InterestIncome', value: 100, period: '2025FY', period_end: '2025-12-31' },
-      { period_type: 'quarter', line_id: 'ProfitLossAttributableToParentEntity', value: 40, period: '2025FY', period_end: '2025-12-31' },
-      { period_type: 'quarter', line_id: 'SalesAndRevenue', value: 120, period: '2026Q1', period_end: '2026-03-31' },
-      { period_type: 'annual', line_id: 'SalesAndRevenue', value: 999, period: '2025FY', period_end: '2025-12-31' },
-    ],
-    dividends: [{ ex_date: '2026-04-01', dps: 100 }],
-    'macro:id.policy_rate': [{ date: '2026-06-01', value: 5.75 }, { date: '2026-11-01', value: 6 }],
-    'macro:fx.jisdor': [{ date: '2026-06-01', value: 16000 }, { date: '2026-12-01', value: 16800 }],
-  };
+  return out;
 }
 
-test('trend facts come from the closes', () => {
-  const { facts } = buildFacts(fixture());
-  assert.equal(facts['trend.last_close'], 1690);
-  assert.equal(facts['trend.from_6m_high_pct'], 0); // the last close is the high
-  assert.equal(facts['trend.return_6m_pct'], 69); // 1,690 against 1,000
-  assert.equal(facts['trend.return_1m_pct'], round(100 * (1690 / 1480 - 1)));
+test('moving averages and Bollinger bands', () => {
+  assert.deepEqual(sma([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
+  const bb = bollinger([2, 2, 2, 2], 2);
+  assert.deepEqual([bb.mid[3], bb.upper[3], bb.lower[3]], [2, 2, 2]); // no spread, no band
 });
 
-test('flow ranks brokers and sums the last 20 foreign sessions', () => {
-  const { facts } = buildFacts(fixture());
+test('RSI is 100 when a price only rises and near 50 when it alternates evenly', () => {
+  assert.equal(rsi(Array.from({ length: 30 }, (_, i) => i + 1)).at(-1), 100);
+  const zigzag = Array.from({ length: 200 }, (_, i) => (i % 2 ? 11 : 10));
+  close(rsi(zigzag).at(-1), 50, 3);
+});
+
+test('MACD of a straight line settles to a constant gap with a zero histogram', () => {
+  const m = macd(Array.from({ length: 200 }, (_, i) => 100 + i));
+  close(m.hist.at(-1), 0, 1e-6);
+  assert.ok(m.line.at(-1) > 0);
+  assert.equal(m.line[24], null); // 26 bars before the slow average exists
+});
+
+test('ATR uses the true range across gaps', () => {
+  const a = atr([{ high: 10, low: 8, close: 9 }, { high: 15, low: 14, close: 14 }, { high: 15, low: 14, close: 14 }], 2);
+  close(a[1], (2 + 6) / 2); // the second bar's true range reaches back to the first close
+  close(a[2], (4 + 1) / 2);
+});
+
+test('drawdown, correlation and weekly resampling', () => {
+  close(maxDrawdown([100, 120, 90, 130]), -25);
+  close(correlation([1, 2, 3, 4], [2, 4, 6, 8]), 1);
+  close(correlation([1, 2, 3, 4], [8, 6, 4, 2]), -1);
+  const weeks = resample([{ date: '2026-12-07', value: 1 }, { date: '2026-12-11', value: 2 }, { date: '2026-12-14', value: 3 }], 'W');
+  assert.deepEqual([...weeks.values()], [2, 3]); // Monday to Friday is one week, the next Monday starts another
+  assert.equal([...weeks.keys()][0], '2026-W50');
+});
+
+test('overview: returns, the 52-week range and valuation, with a bank\'s missing EV explained', () => {
+  const b = bars(300);
+  const { facts, series } = buildOverview({
+    prices: b,
+    valuation: { template: 'bank', latest_period: '2026Q3', values: { pe: { value: 7.3 }, market_cap: { value: 5e14 },
+      enterprise_value: { value: null, display: { kind: 'not_applicable', reason: 'not_for_financials' } } } },
+    snapshot: [{ field: 'profitability.roe_pct', value: 19, period: '2026Q3' }],
+    profile: { listing_date: '2003-11-10', memberships: [{ index_code: 'IDX30' }], business_description_id: 'Bank' },
+  });
+  const c = b.at(-1).close;
+  assert.equal(facts['px.last_close'], c);
+  close(facts['px.return_1w_pct'], Math.round(10000 * (c / b.at(-6).close - 1)) / 100);
+  assert.equal(facts['px.high_52w'], c);
+  assert.equal(facts['px.range_52w_position_pct'], 100);
+  assert.equal(facts['val.enterprise_value'], null);
+  assert.equal(facts['val.not_applicable'].enterprise_value, 'not_for_financials');
+  assert.equal(facts['fin.profitability.roe_pct'], 19);
+  assert.equal(series.prices.length, 300);
+  assert.equal(series.prices[198].sma200, null);
+  assert.ok(series.prices[199].sma200 > 0);
+});
+
+test('technicals: a steady rise reads above every average with a full RSI', () => {
+  const { facts, series } = buildTechnicals({ prices: bars(300), beta: [{ window: '1y', beta_adjusted: 0.7, r2: 0.2 }], strength: [], wyckoff: null });
+  assert.equal(facts['tech.rsi14'], 100);
+  assert.equal(facts['tech.sma50_vs_sma200'], 'above');
+  assert.ok(facts['tech.vs_sma200_pct'] > 0);
+  assert.equal(facts['tech.beta_1y'], 0.7);
+  assert.equal(facts['tech.wyckoff_phase'], 'needs the Analyst plan');
+  assert.equal(series.bars.length, 244); // one year is drawn
+});
+
+test('flow: ranks brokers, sums foreign flow and keeps insider trades to 12 months', () => {
+  const foreign = bars(65).map((b, i) => ({ date: b.date, foreign_net_value: i % 2 ? 1e9 : -5e8 }));
+  const { facts, series } = buildFlow({
+    brokers: { basis: 'period', rows: [{ broker: 'AA', net_value: 5e9 }, { broker: 'BB', net_value: -2e9 }, { broker: 'CC', net_value: 1e9 }] },
+    foreign, accum: null, holders: [{ name: 'B', stake_pct: 5 }, { name: 'A', stake_pct: 60 }],
+    composition: [10, 11, 12, 13, 14].map((x, i) => ({ date: `2026-0${i + 5}-30`, foreign_issued_pct: x })),
+    insiders: [{ side: 'buy', value: 3e9, transaction_date_from: '2026-11-01' }, { side: 'sell', value: 1e9, transaction_date_from: '2026-10-01' },
+      { side: 'buy', value: 9e9, transaction_date_from: '2020-01-01' }],
+  }, '2026-12-07');
   assert.deepEqual(facts['flow.top_buyers'].map((r) => r.broker), ['AA', 'CC']);
   assert.deepEqual(facts['flow.top_sellers'].map((r) => r.broker), ['BB']);
   assert.equal(facts['flow.foreign_buy_days_20d'], 10);
-  assert.equal(facts['flow.foreign_net_20d'], 10 * 1e9 - 10 * 5e8);
-  assert.equal(facts['flow.top5_accum_pct_last'], 'needs the Analyst plan');
-});
-
-test('ownership sorts holders, measures the 3-month change and keeps insider trades to 12 months', () => {
-  const { facts } = buildFacts(fixture());
-  assert.equal(facts['own.holders_1pct'][0].name, 'A HOLDER');
-  assert.equal(facts['own.foreign_pct'], 14);
+  assert.equal(series.foreign.at(-1).cumulative, facts['flow.foreign_net_60d']);
+  assert.equal(facts['own.holders_1pct'][0].name, 'A');
   assert.equal(facts['own.foreign_change_3m_pp'], 3);
-  assert.equal(facts['own.insider_buys_12m'], 1);
   assert.equal(facts['own.insider_net_value_12m'], 2e9);
 });
 
-test('a bank files interest income as revenue; a full-year period is the fourth quarter', () => {
-  const { facts } = buildFacts(fixture());
-  assert.deepEqual(facts['fin.quarters'], [
-    { period: '2025Q4', period_end: '2025-12-31', revenue: 100, net_income: 40 },
-    { period: '2026Q1', period_end: '2026-03-31', revenue: 120 },
-  ]);
-  assert.equal(facts['fin.period'], '2026Q3');
+test('financials: a bank files interest income as revenue; a full year is the fourth quarter', () => {
+  const { series } = buildFinancials({
+    statements: [
+      { period_type: 'quarter', line_id: 'InterestIncome', value: 100, period: '2025FY', period_end: '2025-12-31' },
+      { period_type: 'quarter', line_id: 'ProfitLossAttributableToParentEntity', value: 40, period: '2025FY', period_end: '2025-12-31' },
+      { period_type: 'annual', line_id: 'SalesAndRevenue', value: 999, period: '2025FY', period_end: '2025-12-31' },
+    ],
+    history: [{ field: 'profitability.roe_pct', period: '2026Q1', period_end: '2026-03-31', value: 18.123 }],
+  });
+  assert.deepEqual(series.quarters, [{ period: '2025Q4', period_end: '2025-12-31', revenue: 100, net_income: 40 }]);
+  assert.deepEqual(series.history['profitability.roe_pct'], [{ period: '2026Q1', value: 18.12 }]);
 });
 
-test('rates change in percentage points, prices in percent', () => {
-  const { facts } = buildFacts(fixture());
-  assert.equal(facts['macro.id.policy_rate.change_6m_pp'], 0.25);
-  assert.equal(facts['macro.fx.jisdor.change_6m_pct'], 5);
-  assert.equal(facts['macro.fx.jisdor.change_6m_pp'], undefined);
+test('valuation: peer medians leave the company out, and its rank among peers', () => {
+  const peer = (ticker, ev_ebitda, pe) => ({ ticker, template: 'general', values: { ev_ebitda: { value: ev_ebitda }, pe: { value: pe } } });
+  const { facts } = buildValuation({
+    valuation: { template: 'general', values: { ev_ebitda: { value: 4 }, enterprise_value: { value: 90 }, market_cap: { value: 100 } } },
+    peers: [peer('ME', 4, 6), peer('A', 2, 5), peer('B', 6, -3), peer('C', 8, 9)],
+    peer_snapshot: [{ ticker: 'A', field: 'profitability.roe_pct', value: 10 }],
+  }, 'ME');
+  assert.equal(facts['val.peer_count'], 3);
+  assert.equal(facts['val.peer_median'].ev_ebitda, 6);
+  assert.equal(facts['val.peer_median'].pe, 7); // a negative P/E is left out of the median
+  assert.equal(facts['val.peer_rank_pct'].ev_ebitda, 33); // cheaper than two of three peers
+  assert.equal(facts['val.ev_ebitda_vs_peers_pct'], -33.33);
+  assert.equal(facts['val.ev_minus_market_cap'], -10); // net cash
 });
 
-test('a panel that failed leaves its facts out instead of breaking the desk', () => {
-  const raw = fixture();
-  delete raw.holders;
-  delete raw.statements;
-  delete raw['macro:fx.jisdor'];
-  const desk = buildFacts(raw);
-  assert.equal(desk.facts['own.holders_1pct'], undefined);
-  assert.equal(desk.facts['fin.quarters'], undefined);
-  assert.equal(desk.series.macro['fx.jisdor'], undefined);
-  assert.ok(viewPrompt(desk).includes(`Data as of ${raw.as_of}`));
+test('macro: a rate changes in points, a price in percent, and co-movement is measured', () => {
+  const b = bars(500, '2024-12-02');
+  const rate = b.filter((_, i) => i % 21 === 0).map((x, i) => ({ date: x.date, value: 6 + i * 0.05, unit: 'pct' }));
+  const coal = b.map((x) => ({ date: x.date, value: x.close / 10, unit: 'currency_per_tonne' }));
+  const { facts, series } = buildMacro({ prices: b, 'macro:id.policy_rate': rate, 'macro:commodity.coal_newcastle': coal },
+    { drivers: ['id.policy_rate', 'commodity.coal_newcastle'], why: 'w', basis: 'theme', label: 'Coal' });
+  assert.ok(facts['macro.id.policy_rate.change_1y'] > 0.5 && facts['macro.id.policy_rate.change_1y'] < 0.7); // points, not percent
+  assert.match(facts['macro.id.policy_rate.corr_basis'], /monthly/);
+  assert.match(facts['macro.commodity.coal_newcastle.corr_basis'], /weekly/);
+  assert.equal(facts['macro.commodity.coal_newcastle.corr_with_stock'], 1); // the same shape as the stock
+  assert.equal(series.drivers.length, 2);
 });
 
-function round(v) {
-  return Math.round(v * 100) / 100;
-}
+test('drivers follow the theme first, then the most specific industry rule', () => {
+  assert.equal(driversFor({ theme: 'coal', themeName: 'Coal' }).drivers[0], 'commodity.coal_newcastle');
+  assert.equal(driversFor({ theme: 'coal' }).basis, 'theme');
+  const insurer = driversFor({ theme: 'not-a-theme', industryCode: 'G41', industry: 'Insurance' });
+  assert.equal(insurer.basis, 'industry');
+  assert.equal(insurer.drivers[0], 'id.gov_bond_yield.10y');
+  assert.equal(driversFor({ industryCode: 'G11' }).drivers[0], 'id.policy_rate');
+  assert.equal(driversFor({}).basis, 'default');
+});
 
-test('macro drivers follow the industry code, most specific rule first', async () => {
-  const { driversFor, DEFAULT_DRIVERS } = await import('../src/arthara.js');
-  assert.deepEqual(driversFor('G11'), ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor']); // a bank
-  assert.equal(driversFor('G41')[0], 'id.gov_bond_yield.10y'); // an insurer falls to the financials rule
-  assert.equal(driversFor('A12')[0], 'commodity.coal_newcastle');
-  assert.equal(driversFor('A11')[0], 'commodity.brent_crude');
-  assert.equal(driversFor('D23')[0], 'commodity.palm_oil');
-  assert.equal(driversFor('D22')[0], 'id.cpi.yoy');
-  assert.deepEqual(driversFor('J31'), DEFAULT_DRIVERS);
-  assert.deepEqual(driversFor(undefined), DEFAULT_DRIVERS);
+test('every theme driver has a name to show', () => {
+  for (const [slug, [drivers, why]] of Object.entries(THEME_DRIVERS)) {
+    assert.ok(why.length > 10, slug);
+    for (const id of drivers) assert.ok(MACRO_NAMES[id], `${slug}: ${id} has no name`);
+  }
+});
+
+test('the view prompt carries the company and the date', () => {
+  const p = viewPrompt('PTBA', { name: 'Bukit Asam Tbk.', sub_industry: 'Coal Production' }, { 'px.last_close': 3100 }, '2026-12-07');
+  assert.match(p, /PTBA, Bukit Asam Tbk\. \(Coal Production\)/);
+  assert.match(p, /Data as of 2026-12-07/);
 });

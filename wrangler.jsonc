@@ -16,11 +16,11 @@
   // Cache /api answers for as long as their Cache-Control says (10 minutes), so a refresh does not spend your Arthara plan.
   "cache": { "enabled": true },
   "observability": { "enabled": true, "traces": { "enabled": true } },
-  // Limits on fresh desks (cache hits do not count), per minute. A fresh desk is about 13 Arthara calls, so 4 a minute in total
-  // stays under the Investor plan's 60 calls a minute. On the Analyst plan (150 a minute) TOTAL can be 10.
+  // Limits on fresh work, counted in Arthara calls (cache hits do not count), per minute: each tab charges about what it calls.
+  // TOTAL 55 stays under the Investor plan's 60 calls a minute; on the Analyst plan (150 a minute) raise it to 140.
   "ratelimits": [
-    { "name": "VISITOR_LIMIT", "namespace_id": "1001", "simple": { "limit": 4, "period": 60 } },
-    { "name": "TOTAL_LIMIT", "namespace_id": "1002", "simple": { "limit": 4, "period": 60 } }
+    { "name": "VISITOR_LIMIT", "namespace_id": "1001", "simple": { "limit": 40, "period": 60 } },
+    { "name": "TOTAL_LIMIT", "namespace_id": "1002", "simple": { "limit": 55, "period": 60 } }
   ]
   // Your Arthara key is a secret, never in this file: npx wrangler secret put ARTHARA_API_KEY
 }

@@ -10,62 +10,66 @@ Clone https://github.com/greekrode/arthara-desk-starter into a folder called my-
 2. Change "name" in wrangler.jsonc to my-alpha-desk-<my first name>.
 3. Tell me to run `npx wrangler login` and `npx wrangler secret put ARTHARA_API_KEY` myself, and wait. Never ask me to paste the key into this chat.
 4. Run npx wrangler deploy and give me the address it prints.
-5. Open the address, search a few companies (BBRI, ICBP, PTBA, and one by name such as "telkom"), and tell me if any panel shows an error.
+5. Open the address, search a few companies (BBRI, ICBP, PTBA, and one by name such as "telkom"), open every tab, and tell me if any panel shows an error.
 Then make this change, following DESIGN.md: <describe your change, e.g. "add a dividend history chart to Financials">.
 ```
 
-## 2. Build it from nothing (about 45 minutes)
+## 2. Build it from nothing (about 90 minutes)
 
 Paste all of this into an empty folder's agent session.
 
 ```text
-Build me a stock desk website for Indonesian (IDX) stocks, deployed free on Cloudflare Workers.
+Build me a company-level stock desk website for Indonesian (IDX) listed companies, deployed free on Cloudflare Workers.
 
 WHAT IT DOES
-I search any listed company by code or name, or browse the full list grouped by sector, and pick one. The page answers five questions from data, one card each: Trend (is the price going somewhere?), Flow (who is buying and selling?), Ownership (who owns it?), Financials (is it earning its price?), Macro (what moves it from outside?). Then a "Write the view" button asks an AI model for a short written view built only from those facts.
+I search any listed company by code, name or theme (or browse the full list grouped by sector) and pick one. The page shows a hero (code, board, name, industry, sector, theme chips, main index lists, price, today's change, close date, 52-week range bar), a strip of key figures (market cap, enterprise value, EV/EBITDA, P/E, P/B, ROE, dividend yield, beta) and eight tabs, each loaded only when opened:
+- Overview: price with 50- and 200-day averages and a 3M/6M/1Y/2Y switch, volume, returns (1W to 1Y, YTD), the business in numbers, the company description.
+- Technicals: price with 20/50/200-day averages and Bollinger bands 20/2, volume, RSI 14, MACD 12/26/9 with histogram; readings (RSI, MACD against signal, distance from each average, 50 against 200, band position and width, volume 5 days against 60); risk (beta 1y and 2y, 60-day volatility, ATR 14, deepest fall in a year, Wyckoff phase); returns against the IHSG and the sector index.
+- Flow & ownership: net value by broker (30 days), foreign net each session and cumulative (60), holders of 1%+, foreign share of issued shares, insider trades.
+- Financials: quarterly revenue and net profit, margins and ROE by quarter, cash flow and balance sheet (for banks: NIM, loan growth, CASA, LDR, NPL, CAR, cost of credit), dividends, industry figures.
+- Valuation: market cap to enterprise value bridge, every multiple against the peer median with the company's rank, a sortable peer table, EV/EBITDA (P/B for banks) against ROE scatter.
+- Macro: the outside series that move the company's theme or industry, why, each charted with the stock scaled behind it, its 6-month and 1-year change, and the correlation of their weekly (monthly for monthly series) changes, labelled as a measure of the past.
+- Company: description, directors and commissioners, subsidiaries, IPO facts, registrar, ultimate owners, index lists, calendar and corporate actions.
+- The view: an AI model writes a view from every tab's facts only.
 
 ARCHITECTURE (keep to this)
-- One Cloudflare Worker (Wrangler, wrangler.jsonc, plain JavaScript modules, no framework, no npm packages except wrangler as a dev dependency). Static page in public/ served with the "assets" setting and run_worker_first: ["/api/*"].
+- One Cloudflare Worker (Wrangler, wrangler.jsonc, plain JavaScript modules, no framework, no npm packages except wrangler as a dev dependency). Static page in public/ served with the "assets" setting and run_worker_first: ["/api/*"]. Plain SVG charts, no chart library.
 - The Arthara key is a Worker secret, ARTHARA_API_KEY. It never goes into the page, the config, git or this chat. Tell me to run `npx wrangler secret put ARTHARA_API_KEY` myself, and for local work to put it in .dev.vars (gitignored).
-- Routes: GET /api/tickers returns every listed company (code, name, sector, industry), cached a day. GET /api/desk/:ticker refuses codes not in that list before making any call, then returns facts and chart series as JSON with Cache-Control public, max-age=600, and turn on "cache": { "enabled": true } in wrangler.jsonc. GET /api/view/:ticker sends the facts to Workers AI (binding "AI", model @cf/openai/gpt-oss-120b) and returns the text. Validate the ticker with ^[A-Z0-9]{1,8}$. Add two Workers rate limiting bindings ("ratelimits" in wrangler.jsonc): 4 fresh desks a minute per visitor IP and 4 in total, which keeps about 13 calls a desk under the Investor plan's 60 a minute; cached answers do not reach the Worker, so they are free.
-- Keep three files apart: an API client, a pure facts module (raw rows in, named facts out, no network), and the Worker routes. Write node --test tests for the facts module with a made-up fixture.
+- Routes: GET /api/tickers (every company with sector, industry code and themes; cached a day), GET /api/desk/:ticker/:tab (one tab's facts and chart series; cached 10 minutes with Cache-Control public, max-age=600 and "cache": { "enabled": true }), GET /api/view/:ticker (Workers AI, binding "AI", model @cf/openai/gpt-oss-120b, from every tab's facts). Refuse codes not in the company list before any call. The page passes the company's theme and theme peers as query parameters.
+- Files: an API client with one fetcher per tab (keep answers 10 minutes in memory so tabs share calls), a themes file (drivers per theme and per industry), pure indicator functions, pure facts builders (one per tab), the Worker routes. node --test tests for the indicators and every builder.
+- Two Workers rate limiting bindings ("ratelimits"), charged in Arthara calls with limit({ key, delta }): 40 a minute per visitor IP and 55 in total (the Investor plan allows 60). Cached answers never reach the Worker.
 
 ARTHARA DATA API
-Base https://data.arthara.id/v1, header Authorization: Bearer <key>. Answers are { data, meta: { as_of, cost, next_cursor } }; errors are { error: { code, message } }. Follow next_cursor for more pages. At most 2 calls in flight (Investor plan), 60 a minute; on 429 wait for Retry-After and retry. If one call fails, that panel shows the error and the others still load.
-- /tickers?limit=1000  (ticker, name, sector_name, industry_name, industry_code, sub_industry_name, board, status; leave out status delisted)
-- /prices/daily?ticker=&from=&adjusted=true&limit=250  (6 months; date, close, volume)
-- /broker-summary?ticker=&granularity=period&from=&to=  (30 days; broker_code, net_value). If the error is plan_upgrade_required, use granularity=daily and sum net_value per broker.
-- /foreign-flow?ticker=&from=&to=  (date, foreign_net_value)
-- /broker-flow/accumulation?ticker=&from=&to=  (date, top5_pct; needs the Analyst plan: show "needs the Analyst plan" on plan_upgrade_required)
-- /ownership/holders?ticker=&min_stake_pct=1  (name, stake_pct)
-- /ownership/composition?ticker=  (date, foreign_issued_pct, monthly)
-- /ownership/insider-transactions?ticker=&limit=100  (side buy or sell, value, transaction_date_from)
-- /fundamentals/snapshot?ticker=&fields=valuation.pe,valuation.pb,profitability.roe_pct,growth.revenue_yoy_pct,growth.net_income_yoy_pct,leverage.net_debt_to_equity,dividend.yield_ttm_pct,bank.nim_pct,bank.loan_growth_pct  (rows of field, value, period)
-- /fundamentals/statements?ticker=&statement=income_statement&period_type=quarter&from= (rows of period, period_end, line_id, value; revenue is SalesAndRevenue, for banks InterestIncome; net income is ProfitLossAttributableToParentEntity; a period like 2025FY is the fourth quarter)
-- /dividends?ticker=&limit=100  (ex_date, dps)
-- /macro/series/{id}?from=  (date, value). Pick each company's drivers from its industry_code, most specific first: G11 banks id.policy_rate, id.gov_bond_yield.10y, fx.jisdor; other G financials id.gov_bond_yield.10y, id.policy_rate, fx.jisdor; A12 coal commodity.coal_newcastle, commodity.coal_ici1, fx.jisdor; A1 oil and gas commodity.brent_crude, fx.jisdor; B14 metals commodity.nickel, commodity.gold, fx.jisdor; other B and C id.manufacturing_pmi, fx.jisdor; D23 plantations commodity.palm_oil, fx.jisdor; other D id.cpi.yoy, fx.jisdor; E id.consumer_confidence, id.cpi.yoy, fx.jisdor; H property id.policy_rate, id.gov_bond_yield.10y; I technology us.gov_bond_yield.10y, id.gov_bond_yield.10y; anything else id.gov_bond_yield.10y, fx.jisdor.
-Docs: https://arthara.id/api
+Base https://data.arthara.id/v1, header Authorization: Bearer <key>. Answers are { data, meta: { as_of, cost, next_cursor } }; errors are { error: { code, message } }. At most 2 calls in flight; on 429 wait for Retry-After. If one call fails, that panel shows the error. Data a plan lacks answers plan_upgrade_required: show which plan it needs. Batched calls (comma-separated ticker) are capped per plan (Investor 3, Analyst 5): on batch_too_large read the number from the message and split. Docs: https://arthara.id/api; /v1/openapi.json with the key.
+- /tickers?limit=1000 (ticker, name, sector_name, sector_code, industry_code, sub_industry_name, board, status; leave out delisted)
+- /themes and /themes/{slug}/members (Analyst; members carry sector_code). A company's main theme: one whose members are mostly in its own sector, smallest first.
+- /prices/daily?ticker=&from=&adjusted=true&limit=1000 (two years in one call)
+- /fundamentals/valuation?ticker= (values.market_cap, enterprise_value, ev_ebitda, ev_ebit, ev_sales, pe, pb, ps, pfcf, peg, earnings_yield_pct, fcf_yield_pct, price_to_graham; a null value has display.reason, e.g. not_for_financials for a bank's EV)
+- /fundamentals/snapshot?ticker=&fields= (ids from /fundamentals/fields: income_statement.revenue_ttm, ebitda_ttm, profit_to_parent_ttm, cash_flow.free_cash_flow_ttm, balance_sheet.net_debt, profitability.*_margin_pct, roe_pct, roic_pct, growth.revenue_yoy_pct, leverage.net_debt_to_ebitda, interest_coverage, dividend.yield_ttm_pct, risk.beta, bank.nim_pct and more)
+- /fundamentals/history?ticker=&fields= (margins and ROE by quarter), /fundamentals/statements?statement=income_statement&period_type=quarter (SalesAndRevenue, banks InterestIncome; ProfitLossAttributableToParentEntity; 2025FY is Q4), /fundamentals/industry-metrics?ticker=, /dividends
+- /prices/beta, /prices/relative-strength, /signals/wyckoff (Analyst)
+- /broker-summary (granularity=period needs Analyst: else daily rows summed), /foreign-flow, /broker-flow/accumulation (Analyst), /ownership/holders?min_stake_pct=1, /ownership/composition, /ownership/insider-transactions (holder, holder_role, side, value)
+- /companies/{ticker}/profile, /calendar/events (windows of at most 92 days), /corporate-actions
+- /macro/series/{id}?from=&limit=1000
+
+MACRO DRIVERS (tie them to the business, never a fixed list)
+Give every Arthara theme its drivers and a one-line reason, for example coal: commodity.coal_newcastle, commodity.coal_ici1, fx.jisdor; cpo-palm-oil: commodity.palm_oil, commodity.brent_crude, fx.jisdor; conventional-big-banks: id.policy_rate, id.gov_bond_yield.10y, id.loan_growth.yoy; property-developers: id.policy_rate, id.gov_bond_yield.10y, id.house_price.yoy; nickel-complex: commodity.nickel, cn.industrial_production.yoy, fx.jisdor; hotels-leisure: id.tourist_arrivals, id.consumer_confidence, id.policy_rate; auto-components: id.car_sales, id.motorbike_sales, id.policy_rate. Companies without a theme (or plans without theme data) fall back to rules on the IDX-IC industry code, most specific first (G11 banks, A12 coal, A1 oil and gas, B14 metals, D23 plantations, D staples, E discretionary, H property, I technology...). Rates, yields and spreads change in points; prices and indexes in percent.
 
 FACTS (computed in code, never by the model; every one keeps its as_of date)
-- trend: last close, % against the 20- and 60-session averages, % from the 6-month high, 1-month and 6-month return.
-- flow: top 5 net buyers and sellers by broker, foreign net over 20 sessions and how many of those sessions were net buying, top-5 accumulation last session.
-- ownership: holders of 1%+, foreign share now and its change over 3 months in percentage points, insider buys and sells in 12 months.
-- financials: the snapshot fields, the last 8 quarters of revenue and net income, the last 4 dividends.
-- macro: each driver's last value, its date, and its 6-month change (pp for rates and inflation, % otherwise).
-Name each fact with a dotted key such as trend.return_1m_pct or fin.valuation.pe.
+Name each with a dotted key by tab: px.* (returns, 52-week range), tech.* (indicators, beta, excess returns), flow.* and own.*, fin.*, val.* (multiples, peer medians, rank among peers, EV minus market cap), macro.<series>.* (last, change, correlation), co.*.
 
 THE VIEW
-System: "Use only the facts given. Cite each number by its fact key in square brackets. If a fact you need is missing, say so. Be sceptical: buy only when at least four panels point the same way. Not investment advice." Shape: Thesis (one sentence); Evidence (five lines, one per panel, each a number, its key and its date); What would change my mind (two conditions with numbers); Stance (none, watch, buy on weakness, buy); Confidence (low, medium, high). Also give a "Copy the prompt for your own AI" button that copies the same system text and facts, for people who prefer their own assistant.
+System: "Use only the facts given. Cite each number by its fact key in square brackets. If a fact you need is missing, say so. Be sceptical: buy only when at least four of the six areas point the same way. Not investment advice." Shape: Thesis; Evidence (six lines, one per area: price and technicals, flow and ownership, financials, valuation against peers, macro, the company); What would change my mind (two conditions with numbers); Stance (none, watch, buy on weakness, buy); Confidence. Also a "Copy the prompt for your own AI" button.
 
 DESIGN (follow exactly)
 - Ground #E4E7EC; cards #FEFEFE with a 1px #B5BCC8 outline, 16px radius, no shadow; 48px card header with a 1px #E3E6EB rule; 16px padding and gaps. Ink #16181D (titles), #23262D (body), #565B65 (meta).
-- One accent, #007198, for buttons, the selected chip, links and focus. No purple. No gradients except the fade under a line chart.
+- One accent, #007198, for buttons, the selected tab and chip, links, focus and the company's own row and dot. No purple. No gradients except the fade under a line chart.
 - Green #007447 and red #C3252E only for signed up and down numbers and bars, always with + or − (U+2212).
-- Plus Jakarta Sans for words, IBM Plex Mono for figures and 11px uppercase labels; tabular numerals. Sizes: title 24, card title 15, body 14, meta 13.
-- Header: title and "TICKER Company name · industry · data as of DATE" on the left; on the right a search box (combobox: matches code first, then company name, then industry; arrow keys and Enter; an empty box shows every company grouped by sector), an "All tickers (N)" button and a Load button. Recent tickers as small chips under the header. A KPI strip: last close, 1-month return, foreign net 20 sessions, P/E, ROE, stance. Cards on a 12-column grid: Trend 7, Flow 5, Ownership 4, Financials 5, Macro 3, the view 12. Two across under 1,100px, one across under 720px.
-- Charts in plain SVG (no chart library): main series #1B84AA, second series #9B4805, a 1px baseline, min/max labels, first and last dates, no gridlines. Money as Rp293B / Rp15.1T, ratios as 7.3×.
+- Plus Jakarta Sans for words, IBM Plex Mono for figures and 11px uppercase labels; tabular numerals. Sizes: company name 26, card title 15, body 14, meta 13.
+- Series colours: #1B84AA main, #9CCBDD background series, #9B4805, #AD900D, #0FA19B for further series. Line charts: quiet ticks on the right, first, middle and last dates, a hover read-out. Money as Rp293B / Rp15.1T, multiples as 7.3×.
+- A sticky top bar and a sticky tab bar; tabs load with skeleton rows; under 1,100px cards go one across.
 - Every card says what its data is as of. Footer: "Not investment advice. Data from Arthara."
 
 DONE MEANS
-npm test passes; npx wrangler dev works with my key in .dev.vars; after I set the secret, npx wrangler deploy prints an address where BBRI, ICBP and PTBA load all five panels without errors, searching "telkom" finds TLKM, and "Write the view" returns a view with fact keys. Write a README with these steps.
+npm test passes; npx wrangler dev works with my key in .dev.vars; after I set the secret, npx wrangler deploy prints an address where PTBA, BBRI and ICBP open every tab without errors, BBRI's EV shows "not used for banks", PTBA's Macro tab shows coal prices with their correlation, searching "telkom" finds TLKM, and "Write the view" returns six evidence lines with fact keys. Write a README with these steps.
 ```

@@ -20,11 +20,13 @@ The desk uses the look of Arthara's own app: a cool grey ground, white cards wit
 
 ## Layout
 
-| Row | Cards (12-column grid) |
+| Row | What |
 |---|---|
-| Header | title and status line (code, company, industry, data as of) left; search box, All tickers, Load right; recent tickers as chips under it |
-| KPI strip | Last close · Return 1 month · Foreign net 20 sessions · P/E · ROE · Stance |
-| Panels | Trend (7) · Flow (5) / Ownership (4) · Financials (5) · Macro (3) |
-| The view | full width: thesis, five evidence lines with their fact keys, what would change my mind, stance and confidence |
+| Top bar (sticky) | brand left; search box (code, name or theme) and All tickers right |
+| Recent | recent tickers as chips |
+| Hero | code and board, company name, industry, sector, themes (accent chips), main index lists; price, today's change, close date, 52-week range bar |
+| Key figures | market cap, enterprise value, EV/EBITDA, P/E, P/B, ROE, dividend yield, beta; a figure that does not apply says why (EV for a bank) |
+| Tabs (sticky) | Overview · Technicals · Flow & ownership · Financials · Valuation · Macro · Company · The view; one panel at a time, loaded when opened |
+| Panel | cards on a 12-column grid: a wide chart card (8) beside a facts card (4), then pairs (6 and 6, or 7 and 5) |
 
-Under 1,100px the panels go two across; under 720px one across, and the KPI strip two across.
+Under 1,100px cards go one across and the key figures four across; under 560px two across. Line charts take a hover read-out of the date and values. A tab loads with skeleton rows that hold its height.

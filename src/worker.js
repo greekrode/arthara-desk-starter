@@ -1,12 +1,13 @@
-// The desk's Worker. It serves the page (public/) and three JSON routes, and is the only place the Arthara key is used.
-//   GET /api/tickers     every listed company: code, name, sector (1 Arthara call, cached a day)
-//   GET /api/desk/BBRI   every panel's facts and chart series for one ticker (about 13 Arthara calls, cached 10 minutes)
-//   GET /api/view/BBRI   the written view from Workers AI, built from those facts only (cached 10 minutes)
+// The desk's Worker. It serves the page (public/) and three kinds of JSON route, and is the only place the Arthara key is used.
+//   GET /api/tickers                      every listed company with its sector, industry and themes (cached a day)
+//   GET /api/desk/BBRI/overview           one tab's facts and chart series (cached 10 minutes); tabs are the keys of SECTIONS
+//   GET /api/view/BBRI                    the written view from Workers AI, built from every tab's facts (cached 10 minutes)
 // Cached answers are served by Cloudflare before this code runs, so only fresh work reaches the rate limits below.
-import { ArtharaError, fetchDesk, fetchTickers } from './arthara.js';
-import { SYSTEM, buildFacts, viewPrompt } from './facts.js';
+import { ArtharaError, SECTIONS, SECTION_COST, client, fetchCompanies } from './arthara.js';
+import { BUILDERS, SYSTEM, viewPrompt } from './facts.js';
+import { THEME_DRIVERS, driversFor } from './themes.js';
 
-const MODEL = '@cf/openai/gpt-oss-120b'; // a Workers AI model; about 150 of the free 10,000 daily neurons per view
+const MODEL = '@cf/openai/gpt-oss-120b'; // a Workers AI model; a few hundred of the free 10,000 daily neurons per view
 const TICKER = /^[A-Z0-9]{1,8}$/;
 const TEN_MINUTES = 600;
 const ONE_DAY = 86400;
@@ -17,70 +18,85 @@ const json = (body, status = 200, maxAge = 0) =>
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': maxAge ? `public, max-age=${maxAge}` : 'no-store' },
   });
 
-// Kept in the Worker's memory between requests while it stays warm: the company list (refreshed every 6 hours)
-// and the last desks built, so writing a view right after loading a desk costs no second round of calls.
-let companies = { at: 0, list: [], byTicker: new Map() };
-const desks = new Map();
-
-async function companyList(env) {
-  if (Date.now() - companies.at < 6 * 3600 * 1000 && companies.list.length) return companies;
-  const list = await fetchTickers(env);
-  companies = { at: Date.now(), list, byTicker: new Map(list.map((c) => [c.ticker, c])) };
-  return companies;
+// The plain company list (one call), kept in memory for 6 hours: it checks codes and picks default peers.
+let listing = { at: 0, byTicker: new Map(), list: [] };
+async function companies(env) {
+  if (Date.now() - listing.at < 6 * 3600 * 1000 && listing.list.length) return listing;
+  const { companies: list } = await fetchCompanies(env, { themes: false });
+  listing = { at: Date.now(), list, byTicker: new Map(list.map((c) => [c.ticker, c])) };
+  return listing;
 }
 
-function warmDesk(ticker) {
-  const hit = desks.get(ticker);
-  return hit && Date.now() - hit.at < TEN_MINUTES * 1000 ? hit.desk : null;
+/** What a tab needs besides the ticker: the macro drivers for its theme or industry, and the peers to compare with. */
+function contextFor(url, company, list) {
+  const theme = url.searchParams.get('theme');
+  const themeName = (url.searchParams.get('tname') || '').slice(0, 60);
+  const macro = driversFor({ theme: THEME_DRIVERS[theme] ? theme : null, themeName, industryCode: company.industry_code, industry: company.sub_industry });
+  const asked = (url.searchParams.get('peers') || '').split(',').map((p) => p.trim().toUpperCase()).filter((p) => list.byTicker.has(p));
+  // Without a list from the page: the companies in the same sub-industry.
+  // Main-board companies first: they are the larger, more comparable ones.
+  const peers = asked.length ? asked : list.list.filter((c) => c.sub_industry_code === company.sub_industry_code && c.status === 'active' && c.ticker !== company.ticker)
+    .sort((a, b) => (b.board === 'main') - (a.board === 'main') || a.ticker.localeCompare(b.ticker)).map((c) => c.ticker);
+  return { ticker: company.ticker, company, macro, drivers: macro.drivers, peers: peers.slice(0, 10), peerBasis: asked.length ? 'theme' : 'sub-industry' };
 }
 
-async function desk(env, company) {
-  const { raw, errors, calls } = await fetchDesk(env, company.ticker, company.industry_code);
-  const facts = buildFacts(raw);
-  const d = { ...facts, company, errors, calls, fetched_at: new Date().toISOString() };
-  const full = { ...d, system: SYSTEM, prompt: viewPrompt(d) }; // the prompt lets the page offer "copy into your own agent"
-  desks.set(company.ticker, { at: Date.now(), desk: full });
-  if (desks.size > 50) desks.delete(desks.keys().next().value);
-  return full;
-}
-
-/** Limits fresh work per visitor and in total, so a shared address cannot run through your Arthara plan. */
-async function overLimit(env, request) {
+/** Limits fresh work per visitor and in total, charged in Arthara calls, so a shared address cannot run through your plan. */
+async function overLimit(env, request, cost) {
   const visitor = request.headers.get('CF-Connecting-IP') || 'local';
-  if (env.VISITOR_LIMIT && !(await env.VISITOR_LIMIT.limit({ key: visitor })).success) return 'You are loading desks too fast. Wait a minute.';
-  if (env.TOTAL_LIMIT && !(await env.TOTAL_LIMIT.limit({ key: 'all' })).success) return 'The desk is busy. Try again in a minute.';
+  if (env.VISITOR_LIMIT && !(await env.VISITOR_LIMIT.limit({ key: visitor, delta: cost })).success) return 'You are loading too fast. Wait a minute.';
+  if (env.TOTAL_LIMIT && !(await env.TOTAL_LIMIT.limit({ key: 'all', delta: cost })).success) return 'The desk is busy. Try again in a minute.';
   return null;
+}
+
+async function section(env, name, ctx) {
+  const c = client(env);
+  const { raw, errors } = await SECTIONS[name](c, ctx);
+  const built = BUILDERS[name](raw, ctx);
+  return { ...built, errors, calls: c.log };
 }
 
 async function handle(request, env) {
   const url = new URL(request.url);
   if (url.pathname === '/api/tickers') {
-    const { list } = await companyList(env);
-    return json({ count: list.length, tickers: list }, 200, ONE_DAY);
+    const data = await fetchCompanies(env, { themes: true });
+    return json({ count: data.companies.length, themes_available: data.themes_available, themes: data.themes, tickers: data.companies }, 200, ONE_DAY);
   }
-  const m = url.pathname.match(/^\/api\/(desk|view)\/([^/]+)$/);
-  if (!m) return json({ error: 'not_found', message: 'Use /api/tickers, /api/desk/TICKER or /api/view/TICKER' }, 404);
-  const ticker = decodeURIComponent(m[2]).toUpperCase();
+  const m = url.pathname.match(/^\/api\/(?:desk\/([^/]+)\/([a-z]+)|view\/([^/]+))$/);
+  if (!m) return json({ error: 'not_found', message: 'Use /api/tickers, /api/desk/TICKER/SECTION or /api/view/TICKER' }, 404);
+  const ticker = decodeURIComponent(m[1] || m[3]).toUpperCase();
+  const name = m[2];
   if (!TICKER.test(ticker)) return json({ error: 'bad_ticker', message: 'A ticker is 1 to 8 letters or digits, such as BBRI.' }, 400);
+  if (name && !SECTIONS[name]) return json({ error: 'bad_section', message: `Sections: ${Object.keys(SECTIONS).join(', ')}` }, 404);
 
-  const company = (await companyList(env)).byTicker.get(ticker);
+  const list = await companies(env);
+  const company = list.byTicker.get(ticker);
   if (!company) return json({ error: 'unknown_ticker', message: `${ticker} is not a listed company. Search by name or code.` }, 404, TEN_MINUTES);
-  let d = warmDesk(ticker);
-  if (!d) {
-    const limited = await overLimit(env, request);
-    if (limited) return json({ error: 'rate_limited', message: limited }, 429);
-    d = await desk(env, company);
-  }
-  if (m[1] === 'desk') return json(d, 200, Object.keys(d.errors).length ? 60 : TEN_MINUTES);
+  const ctx = contextFor(url, company, list);
 
-  if (!env.AI) return json({ error: 'no_ai', message: 'Workers AI is not bound. Copy the prompt into your own AI agent instead.', system: d.system, prompt: d.prompt }, 501);
+  if (name) {
+    const limited = await overLimit(env, request, SECTION_COST[name]);
+    if (limited) return json({ error: 'rate_limited', message: limited }, 429);
+    const s = await section(env, name, ctx);
+    const body = { ticker, section: name, company, peer_basis: ctx.peerBasis, ...s, fetched_at: new Date().toISOString() };
+    return json(body, 200, Object.keys(s.errors).length ? 60 : TEN_MINUTES);
+  }
+
+  // The view reads every tab (calls already made for open tabs are reused from memory).
+  const limited = await overLimit(env, request, 12);
+  if (limited) return json({ error: 'rate_limited', message: limited }, 429);
+  const facts = {};
+  for (const n of Object.keys(SECTIONS)) Object.assign(facts, (await section(env, n, ctx)).facts);
+  delete facts['co.description'];
+  const asOf = facts['px.last_date'] || new Date().toISOString().slice(0, 10);
+  const prompt = viewPrompt(ticker, company, facts, asOf);
+  if (!env.AI) return json({ error: 'no_ai', message: 'Workers AI is not bound. Copy the prompt into your own AI agent instead.', system: SYSTEM, prompt }, 501);
   const out = await env.AI.run(MODEL, {
-    messages: [{ role: 'system', content: d.system }, { role: 'user', content: d.prompt }],
-    max_tokens: 2000,
+    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
+    max_tokens: 2500,
     temperature: 0.2,
   });
   const view = String(out.response ?? out.choices?.[0]?.message?.content ?? '').trim();
-  return json({ ticker, as_of: d.as_of, model: MODEL, view, system: d.system, prompt: d.prompt }, 200, TEN_MINUTES);
+  return json({ ticker, as_of: asOf, model: MODEL, view, system: SYSTEM, prompt }, 200, TEN_MINUTES);
 }
 
 export default {
