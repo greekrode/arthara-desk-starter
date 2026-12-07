@@ -2,7 +2,7 @@
 
 A five-panel stock desk for Indonesian (IDX) tickers, on [Arthara](https://arthara.id/api) data, that you deploy as your own website on Cloudflare's free plan.
 
-Type a ticker and the desk answers five questions from data: **Trend** (is the price going somewhere?), **Flow** (who is buying and selling?), **Ownership** (who owns it?), **Financials** (is it earning its price?) and **Macro** (what moves it from outside?). **Write the view** asks an AI model for a short view built only from those facts, each number cited by its key. Not investment advice.
+Search any of the 900-plus listed companies by code or name (or browse them all by sector) and the desk answers five questions from data: **Trend** (is the price going somewhere?), **Flow** (who is buying and selling?), **Ownership** (who owns it?), **Financials** (is it earning its price?) and **Macro** (what moves it from outside?). **Write the view** asks an AI model for a short view built only from those facts, each number cited by its key. Not investment advice.
 
 ![The desk for ICBP](docs/desk.png)
 
@@ -47,9 +47,9 @@ browser ──► Cloudflare Worker ──► data.arthara.id   (your key stays 
 
 - `src/arthara.js` calls the API (two at a time, waits when rate limited, follows pages).
 - `src/facts.js` turns rows into named facts. The model never computes a number.
-- `src/worker.js` serves `/api/desk/:ticker` and `/api/view/:ticker`; everything else is the page in `public/`.
+- `src/worker.js` serves `/api/tickers`, `/api/desk/:ticker` and `/api/view/:ticker`; everything else is the page in `public/`.
 
-Optional settings in `wrangler.jsonc`: `ALLOWED_TICKERS` limits a public demo to a few tickers so strangers cannot spend your plan; remove the `ai` block if you do not want Workers AI (the page then offers the prompt to copy into your own assistant).
+Settings in `wrangler.jsonc`: `VISITOR_LIMIT` and `TOTAL_LIMIT` cap fresh desks a minute (cache hits are free) so a shared address cannot run through your plan; the default fits the Investor plan. Remove the `ai` block if you do not want Workers AI (the page then offers the prompt to copy into your own assistant). Which macro series each kind of company gets is `DRIVER_RULES` in `src/arthara.js`.
 
 ## Costs
 

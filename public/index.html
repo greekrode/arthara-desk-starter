@@ -12,18 +12,23 @@
 <body>
   <div class="wrap">
     <header class="top">
-      <div>
+      <div class="head-text">
         <h1 class="title">Alpha Desk</h1>
         <div class="status" id="status">Five questions about one stock, answered from data.</div>
       </div>
-      <form class="controls" id="pick">
-        <input class="field" id="ticker" name="ticker" aria-label="Ticker" maxlength="8" autocomplete="off" spellcheck="false">
-        <div class="chips" id="quick" role="group" aria-label="Quick tickers"></div>
-        <button class="btn primary" id="refresh" type="submit">Refresh</button>
+      <form class="controls" id="pick" autocomplete="off">
+        <div class="search">
+          <input class="field" id="ticker" name="ticker" role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list"
+                 aria-label="Search a company by code or name" placeholder="Search code or company" spellcheck="false">
+          <ul class="results" id="results" role="listbox" hidden></ul>
+        </div>
+        <button class="btn" id="browse" type="button" aria-controls="results">All tickers</button>
+        <button class="btn primary" id="refresh" type="submit">Load</button>
       </form>
     </header>
+    <div class="recent" id="recent" aria-label="Recent tickers"></div>
 
-    <section class="card span-12" aria-label="Key figures"><div class="kpis" id="kpis"></div></section>
+    <section class="card" aria-label="Key figures"><div class="kpis" id="kpis"></div></section>
 
     <main class="grid" style="margin-top: var(--gap)">
       <section class="card span-7" id="trend"></section>
@@ -35,7 +40,7 @@
     </main>
 
     <footer>
-      <span>Not investment advice. Data from Arthara (data.arthara.id). Every number shows the date it is as of.</span>
+      <span>Not investment advice. Data from Arthara (arthara.id/api). Every number shows the date it is as of.</span>
       <details id="calls"><summary>Calls</summary><ul></ul></details>
     </footer>
   </div>

@@ -70,34 +70,62 @@ export const SNAPSHOT_FIELDS = [
   'bank.nim_pct', 'bank.casa_ratio_pct', 'bank.cost_of_credit_pct', 'bank.loan_growth_pct', 'bank.ldr_pct',
 ];
 
-// The outside series that move each kind of business. Add your own tickers here.
-export const DRIVERS = {
-  BBRI: ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor'],
-  BBCA: ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor'],
-  BMRI: ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor'],
-  ICBP: ['id.cpi.yoy', 'fx.jisdor'],
-  INDF: ['id.cpi.yoy', 'fx.jisdor'],
-  PTBA: ['commodity.coal_newcastle', 'commodity.coal_ici1', 'fx.jisdor'],
-  ADRO: ['commodity.coal_newcastle', 'commodity.coal_ici1', 'fx.jisdor'],
-};
+/** Every listed company (one call): code, name, sector and industry. Delisted companies are left out. */
+export async function fetchTickers(env) {
+  const rows = await all(env, [], '/tickers', { limit: 1000 });
+  return rows
+    .filter((r) => r.status !== 'delisted')
+    .map((r) => ({
+      ticker: r.ticker, name: r.name, sector: r.sector_name, industry: r.industry_name, industry_code: r.industry_code,
+      sub_industry: r.sub_industry_name, board: r.board, status: r.status,
+    }))
+    .sort((a, b) => a.ticker.localeCompare(b.ticker));
+}
+
+// The outside series that move each kind of business, chosen from the company's IDX-IC industry code
+// (first letter = sector, then industry). The most specific match wins. Edit to taste: any /macro/series id works.
+const DRIVER_RULES = [
+  ['G11', ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor']], // banks
+  ['G', ['id.gov_bond_yield.10y', 'id.policy_rate', 'fx.jisdor']], // other financials
+  ['A12', ['commodity.coal_newcastle', 'commodity.coal_ici1', 'fx.jisdor']], // coal
+  ['A1', ['commodity.brent_crude', 'fx.jisdor']], // oil and gas
+  ['B14', ['commodity.nickel', 'commodity.gold', 'fx.jisdor']], // metals and mining
+  ['B', ['id.manufacturing_pmi', 'fx.jisdor']], // other materials
+  ['D23', ['commodity.palm_oil', 'fx.jisdor']], // plantations
+  ['D', ['id.cpi.yoy', 'fx.jisdor']], // food, drink, staples
+  ['E', ['id.consumer_confidence', 'id.cpi.yoy', 'fx.jisdor']], // cars, retail, leisure, media
+  ['H', ['id.policy_rate', 'id.gov_bond_yield.10y']], // property
+  ['I', ['us.gov_bond_yield.10y', 'id.gov_bond_yield.10y']], // technology
+  ['C', ['id.manufacturing_pmi', 'fx.jisdor']], // industrials
+];
 export const DEFAULT_DRIVERS = ['id.gov_bond_yield.10y', 'fx.jisdor'];
+export const driversFor = (industryCode = '') =>
+  DRIVER_RULES.filter(([code]) => industryCode.startsWith(code)).sort((a, b) => b[0].length - a[0].length)[0]?.[1] || DEFAULT_DRIVERS;
+
 export const MACRO_NAMES = {
   'id.policy_rate': 'BI policy rate',
   'id.gov_bond_yield.10y': 'Indonesia 10-year bond yield',
+  'us.gov_bond_yield.10y': 'US 10-year Treasury yield',
   'fx.jisdor': 'USD/IDR (JISDOR)',
   'id.cpi.yoy': 'Inflation, year on year',
+  'id.consumer_confidence': 'Consumer confidence index',
+  'id.manufacturing_pmi': 'Manufacturing PMI',
   'commodity.coal_newcastle': 'Newcastle coal, US$/t',
   'commodity.coal_ici1': 'Indonesian Coal Index 1, US$/t',
+  'commodity.brent_crude': 'Brent crude, US$/barrel',
+  'commodity.nickel': 'Nickel, US$/t',
+  'commodity.gold': 'Gold, US$/oz',
+  'commodity.palm_oil': 'Crude palm oil, per tonne',
 };
 
 /** Every panel's raw rows for one ticker: about 13 calls. A panel whose call fails carries its error instead. */
-export async function fetchDesk(env, ticker) {
+export async function fetchDesk(env, ticker, industryCode) {
   const log = [];
   const prices = await all(env, log, '/prices/daily', { ticker, from: back(new Date(), 190), adjusted: true, limit: 250 });
   if (!prices.length) throw new ArtharaError('no_data', `no prices for ${ticker}`);
   prices.sort((a, b) => a.date.localeCompare(b.date));
   const D = new Date(prices.at(-1).date + 'T00:00:00Z');
-  const drivers = DRIVERS[ticker] || DEFAULT_DRIVERS;
+  const drivers = driversFor(industryCode);
 
   const brokers = async () => {
     try {

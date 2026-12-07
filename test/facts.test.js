@@ -94,3 +94,15 @@ test('a panel that failed leaves its facts out instead of breaking the desk', ()
 function round(v) {
   return Math.round(v * 100) / 100;
 }
+
+test('macro drivers follow the industry code, most specific rule first', async () => {
+  const { driversFor, DEFAULT_DRIVERS } = await import('../src/arthara.js');
+  assert.deepEqual(driversFor('G11'), ['id.policy_rate', 'id.gov_bond_yield.10y', 'fx.jisdor']); // a bank
+  assert.equal(driversFor('G41')[0], 'id.gov_bond_yield.10y'); // an insurer falls to the financials rule
+  assert.equal(driversFor('A12')[0], 'commodity.coal_newcastle');
+  assert.equal(driversFor('A11')[0], 'commodity.brent_crude');
+  assert.equal(driversFor('D23')[0], 'commodity.palm_oil');
+  assert.equal(driversFor('D22')[0], 'id.cpi.yoy');
+  assert.deepEqual(driversFor('J31'), DEFAULT_DRIVERS);
+  assert.deepEqual(driversFor(undefined), DEFAULT_DRIVERS);
+});

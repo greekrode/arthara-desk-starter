@@ -6,10 +6,10 @@ This repository is a stock desk for Indonesian (IDX) tickers: a Cloudflare Worke
 
 | File | Does |
 |---|---|
-| `src/arthara.js` | Calls `https://data.arthara.id/v1` with the key from the `ARTHARA_API_KEY` secret. Two calls in flight at most, waits on 429, follows `meta.next_cursor`. `fetchDesk()` makes about 13 calls per ticker. |
+| `src/arthara.js` | Calls `https://data.arthara.id/v1` with the key from the `ARTHARA_API_KEY` secret. Two calls in flight at most, waits on 429, follows `meta.next_cursor`. `fetchTickers()` lists every company (1 call); `fetchDesk()` makes about 13 calls per ticker; `driversFor()` picks a company's macro series from its industry code. |
 | `src/facts.js` | Pure functions: raw rows in, named facts and chart series out. `viewPrompt()` builds the prompt for the view. |
-| `src/worker.js` | `GET /api/desk/:ticker` (facts, cached 10 minutes) and `GET /api/view/:ticker` (Workers AI writes the view from the facts). Everything else is a static file from `public/`. |
-| `public/` | The page: `index.html`, `style.css` (all design tokens), `app.js` (drawing only, SVG charts, no libraries). |
+| `src/worker.js` | `GET /api/tickers` (every listed company, cached a day), `GET /api/desk/:ticker` (facts, cached 10 minutes; unknown codes are refused before any call) and `GET /api/view/:ticker` (Workers AI writes the view from the facts). Fresh desks pass two rate limits (`VISITOR_LIMIT`, `TOTAL_LIMIT` in `wrangler.jsonc`). Everything else is a static file from `public/`. |
+| `public/` | The page: `index.html`, `style.css` (all design tokens), `app.js` (search over every company, recent tickers, drawing only, SVG charts, no libraries). |
 | `DESIGN.md` | The design rules. Follow them for every visual change. |
 
 ## Rules
@@ -17,7 +17,7 @@ This repository is a stock desk for Indonesian (IDX) tickers: a Cloudflare Worke
 1. **The key stays on the server.** Never put an Arthara key in `public/`, in `wrangler.jsonc`, in a commit or in chat. Locally it lives in `.dev.vars` (gitignored); deployed, it is a secret set with `npx wrangler secret put ARTHARA_API_KEY`. Never print it.
 2. **Numbers come from facts, never from the model.** Compute every number in `src/facts.js`. The page formats and draws facts; the model only writes words around facts it is given and cites each by its key in square brackets.
 3. **Every number shows its date.** Keep the `as_of` from each answer and show it.
-4. **Spend the plan carefully.** Keep the cache headers. Add a call only when a panel needs it; say how many calls a change adds. The Investor plan allows 60 calls a minute and two at once.
+4. **Spend the plan carefully.** Keep the cache headers and the rate limits. Add a call only when a panel needs it; say how many calls a change adds, and lower `TOTAL_LIMIT` to match. The Investor plan allows 60 calls a minute and two at once.
 5. **A failed call breaks one panel, not the page.** Keep the per-panel error handling in `fetchDesk()`.
 6. **Follow DESIGN.md.** Use the tokens in `style.css`; green and red only for signed changes; one accent.
 7. **No new dependencies or frameworks** unless the person asks. The page is plain HTML, CSS and JavaScript on purpose: it deploys anywhere and anyone can read it.
@@ -30,6 +30,7 @@ Base `https://data.arthara.id/v1`, header `Authorization: Bearer <key>`. Every a
 
 | Endpoint | Used for |
 |---|---|
+| `/tickers?limit=1000` | every company: ticker, name, sector, industry code, board, status |
 | `/prices/daily?ticker&from&adjusted=true` | closes, the trend panel |
 | `/broker-summary?ticker&granularity=period|daily&from&to` | net value per broker (`period` needs the Analyst plan; the code falls back to daily rows summed) |
 | `/foreign-flow?ticker&from&to` | foreign net value per session |
@@ -40,7 +41,7 @@ Base `https://data.arthara.id/v1`, header `Authorization: Bearer <key>`. Every a
 | `/fundamentals/snapshot?ticker&fields=a,b,c` | valuation, profitability, growth, bank ratios (`fields` is required) |
 | `/fundamentals/statements?ticker&statement=income_statement&period_type=quarter` | quarterly revenue (`SalesAndRevenue`, banks `InterestIncome`) and net income (`ProfitLossAttributableToParentEntity`) |
 | `/dividends?ticker&limit=100` | dividends |
-| `/macro/series/{id}?from` | `id.policy_rate`, `id.gov_bond_yield.10y`, `fx.jisdor`, `id.cpi.yoy`, `commodity.coal_newcastle`, `commodity.coal_ici1` |
+| `/macro/series/{id}?from` | one series; `/macro/series` lists them all (rates, yields, FX, inflation, PMI, coal, oil, nickel, gold, palm oil and more) |
 | `/usage` | your plan's calls left (free) |
 
-To add a ticker's macro drivers, add it to `DRIVERS` in `src/arthara.js`.
+To change which macro series a kind of company gets, edit `DRIVER_RULES` in `src/arthara.js` (keyed by IDX-IC industry code, most specific first).

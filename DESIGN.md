@@ -22,7 +22,7 @@ The desk uses the look of Arthara's own app: a cool grey ground, white cards wit
 
 | Row | Cards (12-column grid) |
 |---|---|
-| Header | title and status line left; ticker field, quick chips, Refresh right |
+| Header | title and status line (code, company, industry, data as of) left; search box, All tickers, Load right; recent tickers as chips under it |
 | KPI strip | Last close · Return 1 month · Foreign net 20 sessions · P/E · ROE · Stance |
 | Panels | Trend (7) · Flow (5) / Ownership (4) · Financials (5) · Macro (3) |
 | The view | full width: thesis, five evidence lines with their fact keys, what would change my mind, stance and confidence |

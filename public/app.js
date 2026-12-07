@@ -1,7 +1,7 @@
 // The desk page: asks the Worker for one ticker's facts and draws the five panels and the view.
 // It never computes a fact itself and never sees the Arthara key; it only formats and draws what /api/desk returns.
 
-const QUICK = ['BBRI', 'ICBP', 'PTBA'];
+const STARTERS = ['BBRI', 'ICBP', 'PTBA']; // shown under the search until you have your own recent tickers
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
@@ -26,7 +26,8 @@ const titleName = (s) => s.split(' ').map((w) => (['PT', 'TBK', 'DJS', 'BPJS'].i
 const shortDate = (d) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 // ---------------------------------------------------------------- charts (plain SVG, styled by style.css)
-const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// Colours are CSS variables from style.css, applied with style= so they work whenever the stylesheet arrives
+const css = (name) => `var(${name})`;
 
 let gradients = 0;
 function lineChart(rows, { w = 640, h = 200, color = css('--data'), label = (v) => num(v) } = {}) {
@@ -40,9 +41,9 @@ function lineChart(rows, { w = 640, h = 200, color = css('--data'), label = (v) 
   const area = `${d}L${x(rows.length - 1)},${h - B}L${L},${h - B}Z`;
   const gid = `fade${++gradients}`;
   return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Line chart from ${rows[0].date} to ${rows.at(-1).date}">
-    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".18"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
-    <line x1="${L}" x2="${w - R}" y1="${h - B}" y2="${h - B}" stroke="${css('--edge-strong')}"/>
-    <path d="${area}" fill="url(#${gid})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:${color};stop-opacity:.18"/><stop offset="1" style="stop-color:${color};stop-opacity:0"/></linearGradient></defs>
+    <line x1="${L}" x2="${w - R}" y1="${h - B}" y2="${h - B}" style="stroke:${css('--edge-strong')}"/>
+    <path d="${area}" fill="url(#${gid})"/><path d="${d}" fill="none" style="stroke:${color}" stroke-width="2" stroke-linejoin="round"/>
     <text x="${L - 6}" y="${y(hi) + 4}" text-anchor="end">${label(hi)}</text><text x="${L - 6}" y="${y(lo) + 4}" text-anchor="end">${label(lo)}</text>
     <text x="${L}" y="${h - 4}">${shortDate(rows[0].date)}</text><text x="${w - R}" y="${h - 4}" text-anchor="end">${shortDate(rows.at(-1).date)}</text>
   </svg>`;
@@ -61,9 +62,9 @@ function barChart(items, { w = 560, h = 180, signedBars = false, color = css('--
     const by = v >= 0 ? zero - bh : zero;
     const vt = values ? `<text x="${bx + bw / 2}" y="${v >= 0 ? by - 4 : by + bh + 12}" text-anchor="middle">${fmt(v)}</text>` : '';
     const lt = it.label ? `<text x="${bx + bw / 2}" y="${h - 4}" text-anchor="middle">${esc(it.label)}</text>` : '';
-    return `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}"><title>${esc(it.label || it.date || '')} ${fmt(v)}</title></rect>${vt}${lt}`;
+    return `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" style="fill:${fill}"><title>${esc(it.label || it.date || '')} ${fmt(v)}</title></rect>${vt}${lt}`;
   }).join('');
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Bar chart">${bars}<line x1="0" x2="${w}" y1="${zero}" y2="${zero}" stroke="${css('--edge-strong')}"/></svg>`;
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Bar chart">${bars}<line x1="0" x2="${w}" y1="${zero}" y2="${zero}" style="stroke:${css('--edge-strong')}"/></svg>`;
 }
 
 // ---------------------------------------------------------------- panels
@@ -208,34 +209,133 @@ async function writeView(d) {
 }
 
 // ---------------------------------------------------------------- load
+const PANELS = ['trend', 'flow', 'ownership', 'financials', 'macro', 'view'];
+let current = '';
+
 async function load(ticker) {
   ticker = ticker.trim().toUpperCase();
   if (!ticker) return;
-  $('ticker').value = ticker;
-  localStorage.setItem('ticker', ticker);
+  current = ticker;
+  $('ticker').value = ''; // the search box stays a search box; the status line names the company
   history.replaceState(null, '', `?t=${ticker}`);
-  document.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c.textContent === ticker)));
   $('refresh').disabled = true;
   $('status').textContent = `Loading ${ticker}…`;
-  for (const id of ['trend', 'flow', 'ownership', 'financials', 'macro', 'view']) $(id).innerHTML = '<div class="loading">Loading…</div>';
+  for (const id of PANELS) $(id).innerHTML = '<div class="loading">Loading…</div>';
   try {
     const res = await fetch(`/api/desk/${encodeURIComponent(ticker)}`);
     const d = await res.json();
     if (!res.ok) throw new Error(d.message || d.error);
-    $('status').innerHTML = `<b>${esc(d.ticker)}</b> · data as of <b>${shortDate(d.as_of)}</b> · fetched ${new Date(d.fetched_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    if (ticker !== current) return; // a newer choice is already loading
+    remember(ticker);
+    const c = d.company || {};
+    const flag = c.status === 'suspended' ? ' · <span class="down">suspended</span>' : '';
+    $('status').innerHTML = `<b>${esc(d.ticker)}</b> ${esc(c.name || '')} · ${esc(c.sub_industry || c.industry || '')}${flag} · data as of <b>${shortDate(d.as_of)}</b> · fetched ${new Date(d.fetched_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     renderKpis(d);
     renderTrend(d); renderFlow(d); renderOwnership(d); renderFinancials(d); renderMacro(d); renderViewCard(d);
-    $('calls').querySelector('ul').innerHTML = d.calls.map((c) => `<li>${esc(c.path)} · as of ${esc(c.as_of ?? 'n/a')} · cost ${esc(c.cost ?? 'n/a')}</li>`).join('');
+    $('calls').querySelector('ul').innerHTML = d.calls.map((x) => `<li>${esc(x.path)} · as of ${esc(x.as_of ?? 'n/a')} · cost ${esc(x.cost ?? 'n/a')}</li>`).join('');
     $('calls').querySelector('summary').textContent = `Calls (${d.calls.length})`;
   } catch (e) {
+    if (ticker !== current) return;
     $('status').textContent = `Could not load ${ticker}.`;
-    $('trend').innerHTML = card('Trend', '', `<div class="state error">${esc(e.message)}</div>`);
+    $('kpis').innerHTML = '';
+    $('trend').innerHTML = card(ticker, '', `<div class="state error">${esc(e.message)}</div>`);
+    for (const id of PANELS.slice(1)) $(id).innerHTML = '';
   } finally {
     $('refresh').disabled = false;
   }
 }
 
-$('quick').innerHTML = QUICK.map((t) => `<button class="chip" type="button" aria-pressed="false">${t}</button>`).join('');
-$('quick').onclick = (e) => { if (e.target.classList.contains('chip')) load(e.target.textContent); };
-$('pick').onsubmit = (e) => { e.preventDefault(); load($('ticker').value); };
-load(new URLSearchParams(location.search).get('t') || localStorage.getItem('ticker') || QUICK[0]);
+// ---------------------------------------------------------------- recent tickers
+const recentList = () => JSON.parse(localStorage.getItem('recent') || 'null') || STARTERS;
+function remember(ticker) {
+  localStorage.setItem('recent', JSON.stringify([ticker, ...recentList().filter((t) => t !== ticker)].slice(0, 8)));
+  renderRecent();
+}
+function renderRecent() {
+  $('recent').innerHTML = 'Recent' + recentList().map((t) => `<button class="chip" type="button" aria-pressed="${t === current}">${esc(t)}</button>`).join('');
+}
+$('recent').onclick = (e) => { if (e.target.classList.contains('chip')) load(e.target.textContent); };
+
+// ---------------------------------------------------------------- search: every listed company, by code or name
+let companies = [];
+let shown = [];
+let active = -1;
+const input = $('ticker');
+const box = $('results');
+
+function matches(q) {
+  q = q.trim().toUpperCase();
+  if (!q) return companies;
+  const rank = (c) => {
+    const name = c.name.toUpperCase();
+    if (c.ticker === q) return 0;
+    if (c.ticker.startsWith(q)) return 1;
+    if (name.startsWith(q) || name.includes(' ' + q)) return 2;
+    if (c.ticker.includes(q) || name.includes(q) || (c.industry || '').toUpperCase().includes(q)) return 3;
+    return 9;
+  };
+  return companies.map((c) => [rank(c), c]).filter(([r]) => r < 9).sort((a, b) => a[0] - b[0] || (b[1].board === 'main') - (a[1].board === 'main') || a[1].ticker.localeCompare(b[1].ticker)).slice(0, 80).map(([, c]) => c);
+}
+
+function openList(list, grouped) {
+  shown = list;
+  active = list.length && !grouped ? 0 : -1;
+  if (!companies.length) box.innerHTML = '<li class="empty">Loading the list of companies…</li>';
+  else if (!list.length) box.innerHTML = '<li class="empty">No company matches. Try a code such as BBRI or part of a name.</li>';
+  else {
+    let html = '';
+    let group = '';
+    list.forEach((c, i) => {
+      if (grouped && c.sector !== group) { group = c.sector; html += `<li class="group" role="presentation">${esc(group || 'Other')}</li>`; }
+      html += `<li class="opt" role="option" id="opt-${i}" data-i="${i}" aria-selected="${i === active}"><b>${esc(c.ticker)}</b><span>${esc(c.name)}</span><small>${esc(c.sub_industry || c.industry || '')}${c.status === 'suspended' ? ' · suspended' : ''}</small></li>`;
+    });
+    box.innerHTML = html;
+  }
+  box.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+}
+function closeList() { box.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); }
+function move(step) {
+  if (!shown.length) return;
+  active = (active + step + shown.length) % shown.length;
+  box.querySelectorAll('.opt').forEach((o) => o.setAttribute('aria-selected', String(Number(o.dataset.i) === active)));
+  const el = $(`opt-${active}`);
+  el.scrollIntoView({ block: 'nearest' });
+  input.setAttribute('aria-activedescendant', el.id);
+}
+function choose(c) { closeList(); load(c.ticker); input.blur(); }
+function browseAll() {
+  const byGroup = [...companies].sort((a, b) => (a.sector || '').localeCompare(b.sector || '') || a.ticker.localeCompare(b.ticker));
+  openList(byGroup, true);
+}
+
+input.addEventListener('input', () => (input.value.trim() ? openList(matches(input.value), false) : browseAll()));
+input.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); box.hidden ? openList(matches(input.value), false) : move(1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+  else if (e.key === 'Escape') closeList();
+  else if (e.key === 'Enter' && !box.hidden && active >= 0) { e.preventDefault(); choose(shown[active]); }
+});
+box.addEventListener('mousedown', (e) => {
+  const opt = e.target.closest('.opt');
+  if (opt) { e.preventDefault(); choose(shown[Number(opt.dataset.i)]); }
+});
+document.addEventListener('click', (e) => { if (!e.target.closest('.search') && e.target.id !== 'browse') closeList(); });
+$('browse').onclick = () => { if (!box.hidden) return closeList(); input.focus(); browseAll(); };
+$('browse').textContent = 'All tickers';
+$('pick').onsubmit = (e) => {
+  e.preventDefault();
+  const best = matches(input.value)[0];
+  closeList();
+  load(!input.value.trim() ? current : best ? best.ticker : input.value); // an empty box reloads the current desk
+};
+
+fetch('/api/tickers').then((r) => r.json()).then((body) => {
+  companies = body.tickers || [];
+  $('browse').textContent = `All tickers (${companies.length})`;
+  if (!box.hidden) input.value.trim() ? openList(matches(input.value), false) : browseAll();
+}).catch(() => {});
+
+current = (new URLSearchParams(location.search).get('t') || recentList()[0]).toUpperCase();
+renderRecent();
+load(current);
