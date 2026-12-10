@@ -7,7 +7,7 @@ Two ways to get your own desk with an AI coding agent that can run commands in a
 ```text
 Set up my Arthara alpha desk website from the template at https://github.com/greekrode/arthara-desk-starter, in a new folder called my-alpha-desk. Read AGENTS.md and DESIGN.md in it first and follow them. Then, one step at a time:
 1. Check that Node.js 20 or newer is installed (node -v). If it is missing or older, stop and tell me how to install it on my computer.
-2. Get the code: git clone the repository into my-alpha-desk. If git is not installed, download https://github.com/greekrode/arthara-desk-starter/archive/refs/heads/main.zip and unzip it into my-alpha-desk instead.
+2. Get the code: git clone the repository into my-alpha-desk. If git is not installed, download https://github.com/greekrode/arthara-desk-starter/archive/refs/heads/main.zip, unzip it, and rename the folder it makes (arthara-desk-starter-main) to my-alpha-desk.
 3. In my-alpha-desk, run npm install and npm test.
 4. Change "name" in wrangler.jsonc to my-alpha-desk-<my first name in lowercase letters>.
 5. Tell me to run these two commands myself, in my own terminal inside my-alpha-desk, and wait until I say done: npx wrangler login, then npx wrangler secret put ARTHARA_API_KEY. Never ask me to paste the key into this chat.

@@ -4,6 +4,9 @@
   "name": "my-alpha-desk",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-07",
+  // Your address is on workers.dev; no extra preview addresses per version.
+  "workers_dev": true,
+  "preview_urls": false,
   // The page lives in public/. Only /api/* runs the Worker; everything else is served straight from the files.
   "assets": {
     "directory": "./public",
