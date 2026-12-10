@@ -138,6 +138,7 @@ tr.median td { color: var(--ink-subtle); font-style: italic; border-top: 1px sol
 .up { color: var(--up) !important; } .down { color: var(--down) !important; } .muted { color: var(--ink-faint) !important; }
 .prose { max-width: 72ch; color: var(--ink); line-height: 1.6; }
 .note { font-size: 12px; color: var(--ink-subtle); margin-top: 8px; }
+.lead { font-size: 15px; color: var(--ink); margin: 0 0 12px; line-height: 1.5; }
 
 /* Charts */
 .chart-wrap { position: relative; }

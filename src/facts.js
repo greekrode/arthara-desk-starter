@@ -420,6 +420,153 @@ export function buildCompany(raw) {
   };
 }
 
+// ---------------------------------------------------------------- Signals: a scorecard, alpha against the IHSG, and the setup's history
+
+export const HORIZON = 20; // the setup history looks this many trading days ahead (about a month)
+const rsiBand = (x) => (x === null ? null : x < 30 ? 'below 30' : x < 50 ? '30 to 50' : x <= 70 ? '50 to 70' : 'above 70');
+const mean = (xs) => (xs.length ? sum(xs) / xs.length : null);
+
+/** The close of a date-sorted series on a day, or on the last day before it (an index can miss a day the stock traded). */
+function closeOn(dates, values, d) {
+  let lo = 0, hi = dates.length - 1, at = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (dates[mid] <= d) { at = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return at < 0 ? null : values[at];
+}
+
+/**
+ * Eight signals scored by fixed rules (+1 supports owning the stock, 0 neutral, −1 argues against, null no data), the
+ * stock's beta and alpha against the IHSG over a year, and every past time in the price history the stock entered
+ * today's technical setup, with how it did against the IHSG in the next 20 trading days.
+ */
+export function buildSignals(raw, ctx = {}) {
+  const bars = byDate(raw.prices || []).filter((b) => b.close);
+  const closes = bars.map((b) => b.close);
+  const f = {}, series = {};
+  if (closes.length < 220) return { facts: { 'sig.note': 'needs at least 220 trading days of prices' }, series };
+  const n = closes.length, i = n - 1, c = closes[i];
+  const s50 = sma(closes, 50), s200 = sma(closes, 200), r = rsi(closes), m = macd(closes);
+  const ix = byDate(raw.ihsg || []).filter((x) => x.close);
+  const ixDates = ix.map((x) => x.date), ixCloses = ix.map((x) => x.close);
+  const ihsgOn = (d) => (ix.length ? closeOn(ixDates, ixCloses, d) : null);
+  f['sig.date'] = bars[i].date;
+
+  // ---- the scorecard
+  const card = [];
+  const add = (key, area, name, value, score, reading) => {
+    f[`sig.${key}`] = value;
+    card.push({ key: `sig.${key}`, area, name, value, score, reading });
+  };
+  const vs200 = change(c, s200[i]);
+  add('vs_sma200_pct', 'Trend', 'Price against its 200-day average', vs200, vs200 >= 0 ? 1 : -1,
+    vs200 >= 0 ? 'above it: the long trend is up' : 'below it: the long trend is down');
+  const cross = s50[i] >= s200[i] ? 'above' : 'below';
+  add('sma50_vs_sma200', 'Trend', '50-day average against the 200-day', cross, cross === 'above' ? 1 : -1,
+    cross === 'above' ? 'above: the medium trend agrees' : 'below: the medium trend disagrees');
+  const rsiNow = round(r[i], 1);
+  const band = rsiBand(rsiNow);
+  add('rsi14', 'Momentum', 'RSI, 14 days', rsiNow, { 'below 30': 0, '30 to 50': -1, '50 to 70': 1, 'above 70': 0 }[band],
+    { 'below 30': 'below 30: oversold, falls often pause here', '30 to 50': 'between 30 and 50: weak momentum',
+      '50 to 70': 'between 50 and 70: rising without being stretched', 'above 70': 'above 70: stretched, rises often pause here' }[band]);
+  const hist = round(m.hist[i]);
+  add('macd_hist', 'Momentum', 'MACD against its signal line', hist, hist >= 0 ? 1 : -1,
+    hist >= 0 ? 'above: momentum is turning up' : 'below: momentum is turning down');
+  const from3m = bars[i - 63]?.date, ix0 = from3m && ihsgOn(from3m), ix1 = ihsgOn(bars[i].date);
+  const excess3m = ix0 && ix1 ? round(change(c, closes[i - 63]) - change(ix1, ix0)) : null;
+  add('excess_3m_vs_ihsg_pp', 'Strength', 'Return against the IHSG, 3 months', excess3m,
+    excess3m === null ? null : excess3m >= 2 ? 1 : excess3m <= -2 ? -1 : 0,
+    excess3m === null ? 'no IHSG prices' : excess3m >= 2 ? 'ahead of the market' : excess3m <= -2 ? 'behind the market' : 'in line with the market');
+  if (raw.foreign) {
+    const net = sum(tail(byDate(raw.foreign), 20).map((x) => x.foreign_net_value));
+    add('foreign_net_20d', 'Flow', 'Foreign net buying, 20 trading days', net, net > 0 ? 1 : net < 0 ? -1 : 0,
+      net > 0 ? 'foreigners bought more than they sold' : net < 0 ? 'foreigners sold more than they bought' : 'no foreign net flow');
+  }
+  if (raw.accum === null) add('top5_accum_days_10', 'Flow', 'Days the five biggest brokers bought, of the last 10', 'needs the Analyst plan', null, 'needs the Analyst plan');
+  else if (raw.accum?.length) {
+    const days = tail(byDate(raw.accum), 10).filter((x) => (x.top5_net_value || 0) > 0).length;
+    add('top5_accum_days_10', 'Flow', 'Days the five biggest brokers bought, of the last 10', days, days >= 6 ? 1 : days <= 4 ? -1 : 0,
+      days >= 6 ? 'the big brokers have mostly been buying' : days <= 4 ? 'the big brokers have mostly been selling' : 'the big brokers are split');
+  }
+  const pe = (x) => x?.values?.pe?.value ?? null;
+  const self = (raw.peers || []).find((p) => p.ticker === ctx.ticker);
+  const peerPe = median((raw.peers || []).filter((p) => p.ticker !== ctx.ticker).map(pe).filter((v) => v !== null && v > 0));
+  const ownPe = pe(self);
+  const vsPeers = ownPe > 0 && peerPe ? change(ownPe, peerPe) : null;
+  add('pe_vs_peers_pct', 'Value', 'P/E against the median of its peers', vsPeers, vsPeers === null ? null : vsPeers <= -10 ? 1 : vsPeers >= 10 ? -1 : 0,
+    vsPeers === null ? 'no P/E to compare (a loss, or no peers)' : vsPeers <= -10 ? 'cheaper than its peers' : vsPeers >= 10 ? 'dearer than its peers' : 'priced like its peers');
+  const scored = card.filter((x) => x.score !== null);
+  f['sig.score'] = sum(scored.map((x) => x.score));
+  f['sig.score_of'] = scored.length;
+  f['sig.reading'] = f['sig.score'] >= 3 ? 'mostly supportive' : f['sig.score'] <= -3 ? 'mostly against' : 'mixed';
+  series.scorecard = card;
+
+  // ---- alpha and beta against the IHSG, from a year of daily returns
+  const yearBars = tail(bars, YEAR);
+  const rs = [], rm = [];
+  for (let k = 1; k < yearBars.length; k++) {
+    const a = ihsgOn(yearBars[k - 1].date), b = ihsgOn(yearBars[k].date);
+    if (a && b) { rs.push(yearBars[k].close / yearBars[k - 1].close - 1); rm.push(b / a - 1); }
+  }
+  if (rs.length > 120) {
+    const ms = mean(rs), mm = mean(rm);
+    let cov = 0, vm = 0;
+    rs.forEach((x, k) => { cov += (x - ms) * (rm[k] - mm); vm += (rm[k] - mm) ** 2; });
+    const beta = vm ? cov / vm : null;
+    const ix0y = ihsgOn(yearBars[0].date), ix1y = ihsgOn(last(yearBars).date);
+    Object.assign(f, {
+      'sig.beta_1y': round(beta),
+      // Jensen's alpha: the average daily return left after beta times the market's, over a year of trading days.
+      'sig.alpha_1y_pct': beta === null ? null : round(100 * (ms - beta * mm) * YEAR, 1),
+      'sig.correlation_1y': round(correlation(rs, rm)),
+      'sig.return_1y_pct': change(last(yearBars).close, yearBars[0].close),
+      'sig.ihsg_return_1y_pct': ix0y && ix1y ? change(ix1y, ix0y) : null,
+    });
+    if (f['sig.ihsg_return_1y_pct'] !== null) f['sig.excess_1y_pp'] = round(f['sig.return_1y_pct'] - f['sig.ihsg_return_1y_pct']);
+    series.alpha = yearBars.map((b) => ({ date: b.date, stock: round((100 * b.close) / yearBars[0].close),
+      ihsg: ix0y && ihsgOn(b.date) ? round((100 * ihsgOn(b.date)) / ix0y) : null }));
+  }
+
+  // ---- the setup's history: today's state on three rules, and every past day the stock entered that state
+  const state = (k) => (s200[k] === null || r[k] === null || m.hist[k] === null ? null
+    : `${closes[k] >= s200[k] ? 'above' : 'below'} its 200-day average, RSI ${rsiBand(r[k])}, MACD ${m.hist[k] >= 0 ? 'above' : 'below'} its signal line`);
+  const now = state(i);
+  let since = i;
+  while (since > 0 && state(since - 1) === now) since--;
+  const ahead = (k) => {
+    const a = ihsgOn(bars[k].date), b = ihsgOn(bars[k + HORIZON].date);
+    if (!a || !b) return null;
+    const ret = 100 * (closes[k + HORIZON] / closes[k] - 1);
+    return { date: bars[k].date, return_pct: round(ret), excess_pp: round(ret - 100 * (b / a - 1)) };
+  };
+  const cases = [], base = [];
+  for (let k = 1; k + HORIZON < n; k++) {
+    const sk = state(k);
+    if (sk === null) continue;
+    const out = ahead(k);
+    if (!out) continue;
+    base.push(out);
+    if (sk === now && state(k - 1) !== now) cases.push(out);
+  }
+  const beat = (xs) => (xs.length ? round((100 * xs.filter((x) => x.excess_pp > 0).length) / xs.length, 0) : null);
+  Object.assign(f, {
+    'sig.setup': now,
+    'sig.setup_since': bars[since].date,
+    'sig.setup_horizon_days': HORIZON,
+    'sig.history_from': base[0]?.date ?? null,
+    'sig.setup_cases': cases.length,
+    'sig.setup_beat_ihsg_pct': beat(cases),
+    'sig.setup_median_excess_pp': round(median(cases.map((x) => x.excess_pp))),
+    'sig.setup_median_return_pct': round(median(cases.map((x) => x.return_pct))),
+    'sig.any_day_beat_ihsg_pct': beat(base),
+    'sig.any_day_median_excess_pp': round(median(base.map((x) => x.excess_pp))),
+  });
+  if (cases.length < 5) f['sig.setup_note'] = 'fewer than 5 past cases: too few to read anything into';
+  series.cases = cases;
+  return { facts: f, series };
+}
+
 export const BUILDERS = {
   overview: (raw) => buildOverview(raw),
   technicals: (raw) => buildTechnicals(raw),
@@ -429,19 +576,21 @@ export const BUILDERS = {
   valuation: (raw, ctx) => buildValuation(raw, ctx.ticker),
   macro: (raw, ctx) => buildMacro(raw, ctx.macro),
   company: (raw) => buildCompany(raw),
+  signals: (raw, ctx) => buildSignals(raw, ctx),
 };
 
 // ---------------------------------------------------------------- The view
 
 export const SYSTEM = 'You are an equity analyst\'s desk for Indonesian stocks. Use only the facts given. Cite each number by its fact key in square '
   + 'brackets, for example [val.ev_ebitda]. If a fact you need is missing, say so. Money is in IDR. Be sceptical: choose buy only when at least '
-  + 'four of the seven areas point the same way, and say high confidence only when all seven do. This is not investment advice.';
+  + 'five of the eight areas point the same way, and say high confidence only when seven or more do. A setup history with fewer than 10 past '
+  + 'cases is weak evidence: say so if you use it. This is not investment advice.';
 
 export function viewPrompt(ticker, company, facts, asOf) {
   return 'Write the view in exactly this shape, plain text, no markdown:\n'
     + 'Thesis: <one sentence>\n'
     + 'Evidence:\n- <area>: <one number> [<its fact key>] (<its date>), <what it means in a few words>\n'
-    + '- <seven lines in all, one from each area: price and technicals, strength against the sector, flow and ownership, financials, valuation against peers, macro, and the company>\n'
+    + '- <eight lines in all, one from each area: price and technicals, strength against the sector, flow and ownership, financials, valuation against peers, macro, the company, and the signals with their setup history>\n'
     + 'What would change my mind:\n- <a condition with a number>\n- <a condition with a number>\n'
     + 'Stance: <none | watch | buy on weakness | buy>\nConfidence: <low | medium | high>\n'
     + `Not investment advice. Data as of ${asOf}.\n\n`

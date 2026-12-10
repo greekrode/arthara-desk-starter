@@ -2,7 +2,7 @@
 import { PLOT_INSET, attachHover, barChart, esc, groupedBars, hbars, lineChart, rangeBar, rotationMap, scatter, v } from './charts.js';
 
 const STARTERS = ['BBRI', 'ICBP', 'PTBA']; // shown under the search until you have your own recent tickers
-const TABS = ['overview', 'technicals', 'sector', 'flow', 'financials', 'valuation', 'macro', 'company', 'view'];
+const TABS = ['overview', 'technicals', 'sector', 'flow', 'financials', 'valuation', 'macro', 'company', 'signals', 'view'];
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- numbers
@@ -101,7 +101,7 @@ function renderHero(d) {
 }
 
 // ---------------------------------------------------------------- Overview
-const RANGES = { '3M': 63, '6M': 126, '1Y': 244, '2Y': 9999 };
+const RANGES = { '3M': 63, '6M': 126, '1Y': 244, '5Y': 9999 };
 let overviewRange = '1Y';
 
 function renderOverview(d) {
@@ -452,13 +452,13 @@ function parseView(txt) {
   return out;
 }
 // A fact key the model cited, in [brackets] or (parentheses), shown in the accent so a reader can find it on the tabs
-const cite = (s) => esc(s).replace(/[\[(]?\b((?:px|tech|sec|flow|own|fin|val|macro|co)\.[A-Za-z0-9_.]*[A-Za-z0-9_])[\])]?/g, '<span class="key">$1</span>');
+const cite = (s) => esc(s).replace(/[\[(]?\b((?:px|tech|sec|flow|own|fin|val|macro|co|sig)\.[A-Za-z0-9_.]*[A-Za-z0-9_])[\])]?/g, '<span class="key">$1</span>');
 const views = new Map();
 
 function renderView(state = views.get(current) || {}) {
   let body = `<div class="view-actions"><button class="btn primary" id="write" type="button">Write the view</button><button class="btn" id="copy" type="button">Copy the prompt for your own AI</button></div>
-    <div class="note">The view reads every tab's facts (about 35 Arthara calls the first time, none for 10 minutes after) and an AI model writes from those facts only, in about 5 to 10 seconds.</div>`;
-  if (state.loading) body += `<div class="loading">${state.slow ? 'Writing the view from the facts…' : 'Reading the seven tabs…'}</div>`;
+    <div class="note">The view reads every tab's facts (about 40 Arthara calls the first time, none for 10 minutes after) and an AI model writes from those facts only, in about 5 to 10 seconds.</div>`;
+  if (state.loading) body += `<div class="loading">${state.slow ? 'Writing the view from the facts…' : 'Reading the eight tabs…'}</div>`;
   if (state.error) body += `<div class="state error">${esc(state.error)}</div>`;
   if (state.view) {
     const p = parseView(state.view);
@@ -490,8 +490,60 @@ async function writeView() {
   if (current === t && tab === 'view') renderView();
 }
 
+// ---------------------------------------------------------------- Signals
+const SCORE = { 1: ['+1', 'up', 'supports'], 0: ['0', '', 'neutral'], [-1]: [MINUS + '1', 'down', 'against'] };
+const signalValue = (k, x) => (!isNum(x) ? esc(x ?? 'n/a') : k.endsWith('_pp') ? pp(x, 1) : k.endsWith('_pct') ? pct(x) : k.endsWith('foreign_net_20d') ? idr(x, true)
+  : k.endsWith('rsi14') ? x.toFixed(1) : k.endsWith('days_10') ? `${x} of 10` : num(x, 1));
+
+function renderSignals(d) {
+  const f = d.facts, s = d.series;
+  if (!s.scorecard) { $('panel').innerHTML = card('Signals', '', `<div class="state">${esc(f['sig.note'] || 'Not enough trading history.')}</div>` + failed(d, 'prices', 'ihsg')); return; }
+  const score = f['sig.score'];
+  const rows = s.scorecard.map((x) => {
+    const [label, cls, word] = x.score === null ? ['n/a', 'muted', 'no data'] : SCORE[x.score];
+    return `<tr><td class="muted">${esc(x.area)}</td><td>${esc(x.name)}</td><td class="n ${['pct', '_pp', 'net_20d', 'hist'].some((e) => x.key.endsWith(e)) ? tone(x.value) : ''}">${signalValue(x.key, x.value)}</td>`
+      + `<td>${esc(x.reading)}</td><td class="n ${cls}" title="${word}"><b>${label}</b></td></tr>`;
+  }).join('');
+  const scorecard = card('Scorecard', `as of ${shortDate(f['sig.date'])} · fixed rules, computed by the server`,
+    `<p class="lead"><span class="pill ${score > 0 ? '' : 'plain'}">Score ${score > 0 ? '+' : score < 0 ? MINUS : ''}${Math.abs(score)} of ${f['sig.score_of']}</span> ${esc(f['sig.reading'])}</p>`
+    + `<div class="table-scroll"><table><thead><tr><th>Area</th><th>Signal</th><th class="n">Value</th><th>Reading</th><th class="n">Score</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + `<div class="note">+1 supports owning the stock, ${MINUS}1 argues against it, 0 is neutral. The rules are in src/facts.js (buildSignals): change them by asking your coding agent.</div>`
+    + failed(d, 'foreign', 'accum', 'peers'), 's8');
+
+  const a = s.alpha || [];
+  const alphaChart = a.length ? lineChart({ id: 'alpha', dates: a.map((x) => x.date), fmt: (x) => x.toFixed(0), refs: [{ value: 100 }], h: 200,
+    lines: [{ values: a.map((x) => x.stock), color: v('--data'), width: 2 }, { values: a.map((x) => x.ihsg), color: v('--ember'), dash: '5 4' }] }) : '';
+  const alpha = card('Against the market, 1 year', 'daily returns against the IHSG', legend([[current, v('--data')], ['IHSG', v('--ember')]]) + alphaChart + facts([
+    ['Return, 1 year', pct(f['sig.return_1y_pct']), tone(f['sig.return_1y_pct'])],
+    ['IHSG, same year', pct(f['sig.ihsg_return_1y_pct']), tone(f['sig.ihsg_return_1y_pct'])],
+    ['Ahead of the IHSG by', pp(f['sig.excess_1y_pp'], 1), tone(f['sig.excess_1y_pp'])],
+    ['Beta (how much it moves with the IHSG)', isNum(f['sig.beta_1y']) ? f['sig.beta_1y'].toFixed(2) : 'n/a'],
+    ['Alpha (the return beta does not explain), a year', pct(f['sig.alpha_1y_pct']), tone(f['sig.alpha_1y_pct'])],
+    ['Correlation with the IHSG', isNum(f['sig.correlation_1y']) ? f['sig.correlation_1y'].toFixed(2) : 'n/a'],
+  ]), 's4');
+
+  const cases = s.cases || [];
+  const few = f['sig.setup_cases'] < 5;
+  const strip = cases.length ? barChart(cases.map((x) => ({ value: x.excess_pp, label: '' })), { w: 1100, h: 150, signed: true, values: false })
+    + `<div class="note">Each bar is one past time ${current} entered this setup: how far it was ahead of (green) or behind (red) the IHSG ${f['sig.setup_horizon_days']} trading days later, oldest first.</div>` : '';
+  const history = card('Did this setup pay before?', `${f['sig.setup_horizon_days']} trading days ahead · history from ${shortDate(f['sig.history_from'])}`,
+    `<p class="lead">Today ${current} is <b>${esc(f['sig.setup'] || 'n/a')}</b>, since ${shortDate(f['sig.setup_since'])}.</p>`
+    + facts([
+      ['Past times it entered this setup', String(f['sig.setup_cases'] ?? 'n/a')],
+      ['Times it beat the IHSG in the next 20 trading days', isNum(f['sig.setup_beat_ihsg_pct']) ? `${f['sig.setup_beat_ihsg_pct']}%` : 'n/a'],
+      ['Median lead over the IHSG', pp(f['sig.setup_median_excess_pp'], 1), tone(f['sig.setup_median_excess_pp'])],
+      ['Median return', pct(f['sig.setup_median_return_pct']), tone(f['sig.setup_median_return_pct'])],
+      ['On any day: beat the IHSG', isNum(f['sig.any_day_beat_ihsg_pct']) ? `${f['sig.any_day_beat_ihsg_pct']}%` : 'n/a'],
+      ['On any day: median lead over the IHSG', pp(f['sig.any_day_median_excess_pp'], 1), tone(f['sig.any_day_median_excess_pp'])],
+    ]) + strip
+    + `<div class="note">${few ? '<b>Fewer than 5 past cases: too few to read anything into.</b> ' : ''}Compare the setup with "any day": an edge is the gap between them. Past results are a hint, not a promise, and a handful of cases can mislead.</div>`, 's12');
+
+  $('panel').innerHTML = `<div class="grid">${scorecard}${alpha}${history}</div>`;
+  attachHover($('panel'), { alpha: (k) => `<b>${shortDate(a[k].date)}</b><br>${current} ${num(a[k].stock, 1)}<br>IHSG ${num(a[k].ihsg, 1)}` });
+}
+
 // ---------------------------------------------------------------- tabs and loading
-const RENDER = { overview: renderOverview, technicals: renderTechnicals, sector: renderSector, flow: renderFlow, financials: renderFinancials, valuation: renderValuation, macro: renderMacro, company: renderCompany };
+const RENDER = { overview: renderOverview, technicals: renderTechnicals, sector: renderSector, flow: renderFlow, financials: renderFinancials, valuation: renderValuation, macro: renderMacro, company: renderCompany, signals: renderSignals };
 
 async function showTab(name, { push = true } = {}) {
   tab = TABS.includes(name) ? name : 'overview';

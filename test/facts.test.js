@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFinancials, buildFlow, buildMacro, buildOverview, buildTechnicals, buildValuation, viewPrompt } from '../src/facts.js';
+import { HORIZON, buildFinancials, buildFlow, buildMacro, buildOverview, buildSignals, buildTechnicals, buildValuation, viewPrompt } from '../src/facts.js';
 import { atr, bollinger, correlation, macd, maxDrawdown, resample, rsi, sma } from '../src/indicators.js';
 import { MACRO_NAMES, THEME_DRIVERS, driversFor } from '../src/themes.js';
 
@@ -193,4 +193,63 @@ test('sector strength: relative lines rebased to 100, the sector\'s and the stoc
   assert.equal(facts['sec.excess_vs_ihsg_1m_pp'], 4);
   const plain = buildSector({ prices, sector_index: sectorIdx, ihsg, rotation: null, stocks: null, strength: [] }, { company: { ticker: 'ME', sector_code: 'A', sector: 'Energy' } });
   assert.equal(plain.facts['sec.rotation'], 'needs the Analyst plan');
+});
+
+test('signals: beta and alpha against the IHSG come from daily returns', () => {
+  const b = bars(400);
+  // The IHSG alternates +1% and -1% a day; the stock moves 1.5 times as much plus 0.1% a day of its own.
+  let m = 7000, s = 1000;
+  const ihsg = [], prices = [];
+  b.forEach((x, i) => {
+    const rm = i === 0 ? 0 : i % 2 ? 0.01 : -0.01;
+    m *= 1 + rm;
+    s *= 1 + (i === 0 ? 0 : 1.5 * rm + 0.001);
+    ihsg.push({ date: x.date, close: m });
+    prices.push({ ...x, close: s });
+  });
+  const { facts } = buildSignals({ prices, ihsg }, { ticker: 'ME' });
+  close(facts['sig.beta_1y'], 1.5, 0.01);
+  close(facts['sig.alpha_1y_pct'], 24.4, 0.2); // 0.1% a day over 244 trading days
+  close(facts['sig.correlation_1y'], 1, 0.01);
+});
+
+test('signals: each scorecard rule scores +1, 0 or -1, and a missing input is left out of the score', () => {
+  const b = bars(300);
+  const ihsg = b.map((x) => ({ date: x.date, close: 7000 })); // flat: a rising stock is ahead of the market
+  const foreign = b.slice(-20).map((x) => ({ date: x.date, foreign_net_value: 1e9 }));
+  const accum = b.slice(-10).map((x, i) => ({ date: x.date, top5_net_value: i < 7 ? 1 : -1 }));
+  const peers = [{ ticker: 'ME', values: { pe: { value: 8 } } }, { ticker: 'P1', values: { pe: { value: 12 } } }, { ticker: 'P2', values: { pe: { value: 12 } } },
+    { ticker: 'P3', values: { pe: { value: -5 } } }]; // a loss-maker's P/E is not a peer's price
+  const { facts, series } = buildSignals({ prices: b, ihsg, foreign, accum, peers }, { ticker: 'ME' });
+  const score = Object.fromEntries(series.scorecard.map((x) => [x.key, x.score]));
+  assert.equal(score['sig.vs_sma200_pct'], 1);
+  assert.equal(score['sig.sma50_vs_sma200'], 1);
+  assert.equal(score['sig.rsi14'], 0); // only rises: RSI 100, stretched
+  assert.equal(score['sig.excess_3m_vs_ihsg_pp'], 1);
+  assert.equal(score['sig.foreign_net_20d'], 1);
+  assert.equal(score['sig.top5_accum_days_10'], 1);
+  close(facts['sig.pe_vs_peers_pct'], -33.33, 0.01);
+  assert.equal(score['sig.pe_vs_peers_pct'], 1);
+  assert.equal(facts['sig.score_of'], 8);
+  const plain = buildSignals({ prices: b, ihsg, accum: null, peers: [{ ticker: 'ME', values: { pe: { value: -3 } } }] }, { ticker: 'ME' });
+  assert.equal(plain.facts['sig.top5_accum_days_10'], 'needs the Analyst plan');
+  assert.equal(plain.facts['sig.pe_vs_peers_pct'], null);
+  assert.equal(plain.facts['sig.score_of'], 5); // no foreign rows, no accumulation, no P/E
+});
+
+test('signals: the setup history counts each entry into today\'s setup once, and never looks past the data', () => {
+  const b = bars(900);
+  // A slow wave on a rising line: the stock moves in and out of the same setups many times.
+  const prices = b.map((x, i) => ({ ...x, close: 1000 + 150 * Math.sin((2 * Math.PI * i) / 70) + 0.8 * i }));
+  const ihsg = b.map((x) => ({ date: x.date, close: 7000 })); // flat, so the lead over the IHSG is the stock's own return
+  const { facts, series } = buildSignals({ prices, ihsg }, { ticker: 'ME' });
+  assert.ok(facts['sig.setup_cases'] >= 5, `${facts['sig.setup_cases']} cases`);
+  assert.equal(series.cases.length, facts['sig.setup_cases']);
+  const index = new Map(b.map((x, i) => [x.date, i]));
+  const at = series.cases.map((c) => index.get(c.date));
+  for (let k = 1; k < at.length; k++) assert.ok(at[k] - at[k - 1] > 1, 'two entries on consecutive days'); // entries, not days in the setup
+  assert.ok(at.every((i) => i + HORIZON <= b.length - 1)); // each case has its full 20 days of outcome
+  for (const c of series.cases) close(c.excess_pp, c.return_pct, 0.02);
+  assert.ok(facts['sig.setup_since'] <= facts['sig.date']);
+  assert.ok(Number.isFinite(facts['sig.any_day_beat_ihsg_pct']));
 });

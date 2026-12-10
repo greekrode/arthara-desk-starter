@@ -1,6 +1,6 @@
 # Instructions for AI coding agents
 
-This repository is a company-level stock desk for Indonesian (IDX) listed companies: a Cloudflare Worker that reads the Arthara data API, and a page with nine tabs (Overview, Technicals, Sector, Flow & ownership, Financials, Valuation, Macro, Company, The view). Read this file before you change anything. Claude Code, Codex, Gemini CLI, Cursor, Copilot and any other agent follow the same rules.
+This repository is a company-level stock desk for Indonesian (IDX) listed companies: a Cloudflare Worker that reads the Arthara data API, and a page with ten tabs (Overview, Technicals, Sector, Flow & ownership, Financials, Valuation, Macro, Company, Signals, The view). Read this file before you change anything. Claude Code, Codex, Gemini CLI, Cursor, Copilot and any other agent follow the same rules.
 
 ## How it fits together
 
@@ -22,11 +22,12 @@ This repository is a company-level stock desk for Indonesian (IDX) listed compan
 4. **Spend the plan carefully.** A tab loads only when opened; keep it that way. Keep the cache headers and the rate limits. Add a call only when a panel needs it, say how many calls it adds, and update `SECTION_COST`. The defaults are set for the Analyst plan (150 calls a minute per family, `ARTHARA_CONCURRENCY` 3 in flight, 5 tickers per batched call, monthly 37,000 market, 10,000 financials and 3,000 macro calls); on Investor (60, 2, 3) set `ARTHARA_CONCURRENCY` to 2 and `TOTAL_LIMIT` to 55. A key may be used from 5 addresses a day on Analyst: the deployed Worker is one.
 5. **A failed call breaks one panel, not the tab.** Fetchers go through `gather()`; data that needs a higher plan comes back as `null` and the page says which plan it needs.
 6. **Macro follows the business.** Drivers come from the company's Arthara theme, else its industry code, never from a fixed list. Show why, and show the measured co-movement, labelled as a measure of the past.
-7. **Banks are different.** Enterprise value and its multiples do not apply to banks (the API says `not_for_financials`); show the reason and use P/B, P/E and bank ratios instead.
-8. **Follow DESIGN.md.** Use the tokens in `style.css`; green and red only for signed changes; one accent.
-9. **No new dependencies or frameworks** unless the person asks. The page is plain HTML, CSS and JavaScript on purpose.
-10. **Test what you change.** `npm test` runs the indicator and facts tests (seconds, no network). For a page change, run `npm run dev` and look at every tab you touched in a browser.
-11. **Not investment advice.** Keep that line in the footer and in the view.
+7. **Signals are rules, not predictions.** Each scorecard line keeps its rule in its reading, so a reader can check it. A setup history always shows the number of past cases and the "any day" baseline beside it, never only the hit rate, and counts each entry into the setup once (not every day spent in it). Never look past the data: a case needs its full 20 trading days of outcome.
+8. **Banks are different.** Enterprise value and its multiples do not apply to banks (the API says `not_for_financials`); show the reason and use P/B, P/E and bank ratios instead.
+9. **Follow DESIGN.md.** Use the tokens in `style.css`; green and red only for signed changes; one accent.
+10. **No new dependencies or frameworks** unless the person asks. The page is plain HTML, CSS and JavaScript on purpose.
+11. **Test what you change.** `npm test` runs the indicator and facts tests (seconds, no network). For a page change, run `npm run dev` and look at every tab you touched in a browser.
+12. **Not investment advice.** Keep that line in the footer and in the view.
 
 ## Arthara API in one screen
 

@@ -198,7 +198,13 @@ async function batched(c, path, params, tickers) {
   }
 }
 
-const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(740), adjusted: true, limit: 1000 }, 1);
+// Five years in one call (Analyst keeps 5 years and pages 5,000 rows; a plan with less history gets what it has). Every tab
+// asks with the same address, so the rows are fetched once and shared.
+const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(1830), adjusted: true, limit: 5000 }, 1);
+const ihsg = (c) => c.all('/indexes/IHSG/prices', { from: back(1830), limit: 5000 }, 1);
+const foreign = (c, ticker) => c.all('/foreign-flow', { ticker, from: back(90), to: back(0), limit: 250 });
+const accumulation = (c, ticker) => optional(c.all('/broker-flow/accumulation', { ticker, from: back(30), to: back(0), limit: 250 }));
+const peerList = (ticker, peers) => [ticker, ...peers.filter((p) => p !== ticker)].slice(0, 11);
 const valuation = (c, ticker) => c.call('/fundamentals/valuation', { ticker }).then((b) => (b.data[0] ? { ...b.data[0], as_of: b.meta?.as_of } : null));
 const snapshot = (c, ticker) => c.call('/fundamentals/snapshot', { ticker, fields: SNAPSHOT_FIELDS.join(',') }).then((b) => b.data);
 const profile = (c, ticker) => c.call(`/companies/${ticker}/profile`).then((b) => b.data);
@@ -235,7 +241,7 @@ async function sectorRotation(c) {
 }
 
 /** The calls each section makes, roughly: the rate limits charge this much per fresh section. */
-export const SECTION_COST = { overview: 4, technicals: 3, sector: 9, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3 };
+export const SECTION_COST = { overview: 4, technicals: 3, sector: 9, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3, signals: 7 };
 
 export const SECTIONS = {
   overview: (c, { ticker }) => gather({
@@ -249,15 +255,15 @@ export const SECTIONS = {
   sector: (c, { ticker, company }) => gather({
     prices: () => prices(c, ticker),
     sector_index: () => c.all(`/indexes/${SECTOR_INDEX[company.sector_code]}/prices`, { from: back(400), limit: 1000 }, 1),
-    ihsg: () => c.all('/indexes/IHSG/prices', { from: back(400), limit: 1000 }, 1),
+    ihsg: () => ihsg(c),
     rotation: () => optional(sectorRotation(c)),
     stocks: () => optional(c.call('/signals/rotation', { universe: 'stocks', sector_code: company.sector_code }).then((b) => b.data)),
     strength: () => c.call('/prices/relative-strength', { ticker }).then((b) => b.data),
   }),
   flow: (c, { ticker }) => gather({
     brokers: () => brokers(c, ticker),
-    foreign: () => c.all('/foreign-flow', { ticker, from: back(90), to: back(0), limit: 250 }),
-    accum: () => optional(c.all('/broker-flow/accumulation', { ticker, from: back(30), to: back(0), limit: 250 })),
+    foreign: () => foreign(c, ticker),
+    accum: () => accumulation(c, ticker),
     holders: () => c.call('/ownership/holders', { ticker, min_stake_pct: 1 }).then((b) => b.data),
     composition: () => c.all('/ownership/composition', { ticker, limit: 250 }),
     insiders: () => c.all('/ownership/insider-transactions', { ticker, limit: 100 }),
@@ -270,7 +276,7 @@ export const SECTIONS = {
     metrics: () => c.call('/fundamentals/industry-metrics', { ticker }).then((b) => b.data[0] ?? null),
   }),
   valuation: (c, { ticker, peers }) => {
-    const list = [ticker, ...peers.filter((p) => p !== ticker)].slice(0, 11);
+    const list = peerList(ticker, peers);
     return gather({
       valuation: () => valuation(c, ticker),
       peers: () => batched(c, '/fundamentals/valuation', {}, list),
@@ -280,6 +286,15 @@ export const SECTIONS = {
   macro: (c, { ticker, drivers }) => gather({
     prices: () => prices(c, ticker),
     ...Object.fromEntries(drivers.map((sid) => [`macro:${sid}`, () => c.all(`/macro/series/${sid}`, { from: back(740), limit: 1000 }, 1)])),
+  }),
+  // The scorecard, alpha and setup history: mostly rows other tabs already fetched (prices, foreign flow, broker
+  // accumulation, peer valuations), plus five years of the IHSG.
+  signals: (c, { ticker, peers }) => gather({
+    prices: () => prices(c, ticker),
+    ihsg: () => ihsg(c),
+    foreign: () => foreign(c, ticker),
+    accum: () => accumulation(c, ticker),
+    peers: () => batched(c, '/fundamentals/valuation', {}, peerList(ticker, peers)),
   }),
   company: (c, { ticker }) => gather({
     profile: () => profile(c, ticker),
