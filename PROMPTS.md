@@ -2,16 +2,17 @@
 
 Two ways to get your own desk with an AI coding agent that can run commands in a terminal (Claude Code, Codex, Gemini CLI, Cursor, Copilot in VS Code, or similar). Either way you end with a website on Cloudflare's free plan, and your Arthara key never goes into the chat: you type it yourself when Wrangler asks.
 
-## 1. Start from this template (about 10 minutes)
+## 1. Start from this template (about 15 minutes)
 
 ```text
-Clone https://github.com/greekrode/arthara-desk-starter into a folder called my-alpha-desk and open it. Read AGENTS.md and DESIGN.md first and follow them. Then:
-1. Run npm install and npm test.
-2. Change "name" in wrangler.jsonc to my-alpha-desk-<my first name>.
-3. Tell me to run `npx wrangler login` and `npx wrangler secret put ARTHARA_API_KEY` myself, and wait. Never ask me to paste the key into this chat.
-4. Run npx wrangler deploy and give me the address it prints.
-5. Open the address, search a few companies (BBRI, ICBP, PTBA, and one by name such as "telkom"), open every tab, and tell me if any panel shows an error.
-Then make this change, following DESIGN.md: <describe your change, e.g. "add a dividend history chart to Financials">.
+Set up my Arthara alpha desk website from the template at https://github.com/greekrode/arthara-desk-starter, in a new folder called my-alpha-desk. Read AGENTS.md and DESIGN.md in it first and follow them. Then, one step at a time:
+1. Check that Node.js 20 or newer is installed (node -v). If it is missing or older, stop and tell me how to install it on my computer.
+2. Get the code: git clone the repository into my-alpha-desk. If git is not installed, download https://github.com/greekrode/arthara-desk-starter/archive/refs/heads/main.zip and unzip it into my-alpha-desk instead.
+3. In my-alpha-desk, run npm install and npm test.
+4. Change "name" in wrangler.jsonc to my-alpha-desk-<my first name in lowercase letters>.
+5. Tell me to run these two commands myself, in my own terminal inside my-alpha-desk, and wait until I say done: npx wrangler login, then npx wrangler secret put ARTHARA_API_KEY. Never ask me to paste the key into this chat.
+6. Run npx wrangler deploy and give me the address it prints.
+7. Open the address, search BBRI, open every tab (Signals too), and tell me if any panel shows an error.
 ```
 
 ## 2. Build it from nothing (about 90 minutes)
