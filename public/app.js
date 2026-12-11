@@ -101,11 +101,40 @@ function renderOverview(d) {
   attachHover($('panel'), { price: (i) => `<b>${shortDate(rows[i].date)}</b><br>Close ${num(rows[i].close)}` });
 }
 
+// ---------------------------------------------------------------- Price: is it going somewhere?
+function renderPrice(d) {
+  const f = d.facts, rows = d.series.prices, asOf = `as of ${shortDate(f['px.last_date'])}`;
+  const chart = rows.length ? lineChart({
+    id: 'pricetab', dates: rows.map((r) => r.date), fmt: (x) => num(x),
+    lines: [
+      { values: rows.map((r) => r.close), color: v('--data'), width: 2, fill: true },
+      { values: rows.map((r) => r.sma20), color: v('--ember'), width: 1.5 },
+      { values: rows.map((r) => r.sma60), color: v('--teal'), width: 1.5 },
+    ],
+  }) : '<div class="state">No prices for this company.</div>';
+  const vs = (k, len) => [`Against ${len}-day average`, pct(f[k], 1), tone(f[k])];
+  $('panel').innerHTML = `<div class="grid">
+    ${card('Price, one year', `close to ${shortDate(f['px.last_date'])}`, legend([['Close', v('--data')], ['20-day average', v('--ember')], ['60-day average', v('--teal')]]) + chart + failed(d, 'prices'), 's8')}
+    ${card('Is it going somewhere?', asOf, facts([
+      ['Last close', isNum(f['px.last_close']) ? 'Rp' + num(f['px.last_close']) : 'n/a'],
+      ['Return, 1 month', pct(f['px.return_1m_pct'], 1), tone(f['px.return_1m_pct'])],
+      ['Return, 6 months', pct(f['px.return_6m_pct'], 1), tone(f['px.return_6m_pct'])],
+      ['Return, 1 year', pct(f['px.return_1y_pct'], 1), tone(f['px.return_1y_pct'])],
+      vs('px.vs_sma20_pct', 20), vs('px.vs_sma60_pct', 60), vs('px.vs_sma200_pct', 200),
+      ['Below 52-week high', pct(f['px.below_high_52w_pct'], 1), tone(f['px.below_high_52w_pct'])],
+      ['Above 52-week low', pct(f['px.above_low_52w_pct'], 1), tone(f['px.above_low_52w_pct'])],
+      ['RSI, 14 days', isNum(f['px.rsi14']) ? f['px.rsi14'].toFixed(1) : 'n/a'],
+    ]), 's4')}
+  </div>`;
+  attachHover($('panel'), { pricetab: (i) => `<b>${shortDate(rows[i].date)}</b><br>Close ${num(rows[i].close)}<br>20-day ${num(rows[i].sma20)}<br>60-day ${num(rows[i].sma60)}` });
+}
+
 // ---------------------------------------------------------------- tabs and loading
 // The tab bar is built from this list. `render(d)` draws the tab from /api/desk/:ticker/:id. A tab with its own route
 // (such as an AI view) gives `open()` instead and paints #panel itself.
 const TABS = [
   { id: 'overview', label: 'Overview', render: renderOverview },
+  { id: 'price', label: 'Price', render: renderPrice },
 ];
 const tabById = (id) => TABS.find((t) => t.id === id) || TABS[0];
 $('tabs').innerHTML = TABS.map((t) => `<button role="tab" data-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('');

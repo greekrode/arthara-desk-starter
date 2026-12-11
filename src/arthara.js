@@ -192,8 +192,11 @@ const peerList = (ticker, peers) => [ticker, ...peers.filter((p) => p !== ticker
 // (answers are kept 10 minutes in memory); a different `from` is a different call.
 const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(380), adjusted: true, limit: 500 }, 1);
 
+// Two years of adjusted daily prices in one call, for the Price tab (a different address from the Overview's, so a separate call).
+const prices2y = (c, ticker) => c.all('/prices/daily', { ticker, from: back(740), adjusted: true, limit: 1000 }, 1);
+
 /** The calls each section makes, roughly: the rate limits charge this much per fresh section. Keep it in step with SECTIONS. */
-export const SECTION_COST = { overview: 1 };
+export const SECTION_COST = { overview: 1, price: 1 };
 
 /**
  * One fetcher per tab, under the tab's name. It gets the request's client and context ({ ticker, company, peers, drivers, ... })
@@ -202,4 +205,5 @@ export const SECTION_COST = { overview: 1 };
  */
 export const SECTIONS = {
   overview: (c, { ticker }) => gather({ prices: () => prices(c, ticker) }),
+  price: (c, { ticker }) => gather({ prices: () => prices2y(c, ticker) }),
 };
