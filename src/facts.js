@@ -167,7 +167,7 @@ export function quarters(income) {
   const by = new Map();
   for (const r of rows) {
     if (r.line_id !== revenueLine && r.line_id !== PROFIT_LINE) continue;
-    const q = by.get(r.period) || { period: r.period, period_end: r.period_end };
+    const q = by.get(r.period) || { period: r.period, period_end: r.period_end, currency: r.currency || 'IDR' };
     q[r.line_id === PROFIT_LINE ? 'profit' : 'revenue'] = r.value;
     by.set(r.period, q);
   }
@@ -214,9 +214,10 @@ export function buildValue(raw, ctx = {}) {
   if (qs.length) {
     facts['qtr.last_date'] = last(qs).period_end;
     facts['qtr.last_period'] = last(qs).period;
-    facts['qtr.revenue_idr'] = last(qs).revenue ?? null;
-    facts['qtr.profit_idr'] = last(qs).profit;
-    facts['qtr.profit_ttm_idr'] = ttm;
+    facts['qtr.revenue'] = last(qs).revenue ?? null;
+    facts['qtr.profit'] = last(qs).profit;
+    facts['qtr.profit_ttm'] = ttm;
+    facts['qtr.currency'] = last(qs).currency;
   }
   series.quarters = qs;
   series.peers = rows.map((r) => ({

@@ -140,7 +140,8 @@ test('value: the company value, the median of its peers (not itself) and the gap
   assert.equal(facts['val.peer_median'], 14);
   assert.equal(facts['val.gap_pct'], -14.29);
   assert.equal(facts['val.last_date'], '2026-09-30');
-  assert.equal(facts['qtr.profit_ttm_idr'], 10);
+  assert.equal(facts['qtr.profit_ttm'], 10);
+  assert.equal(facts['qtr.currency'], 'IDR');
   assert.equal(series.quarters.length, 4);
   assert.equal(series.peers[0].self, true);
 });
@@ -219,4 +220,12 @@ test('macro: the chart scales the stock into the driver range, and a driver that
   assert.deepEqual(series.drivers[0].stock, [100, 110, 120]);
   assert.equal(facts['macro.why'], 'Because.');
   assert.equal(facts['macro.driver_ids'], 'commodity.x,fx.gone');
+});
+
+test('quarters: a company that reports in dollars keeps USD, and the facts do not call it rupiah', () => {
+  const income = ['2025Q4', '2026Q1', '2026Q2', '2026Q3'].map((p, i) => ({ period_type: 'quarter', period: p, period_end: `2026-${String(i * 3 + 3).padStart(2, '0')}-28`, line_id: 'ProfitLossAttributableToParentEntity', value: 100 + i, currency: 'USD' }));
+  const { facts } = buildValue({ valuation: [val('TPI', { pe: 76 })], income }, { ticker: 'TPI', company: { industry_code: 'B11' } });
+  assert.equal(facts['qtr.currency'], 'USD');
+  assert.equal(facts['qtr.profit'], 103);
+  assert.ok(!Object.keys(facts).some((k) => k.endsWith('_idr') && k.startsWith('qtr.')));
 });
