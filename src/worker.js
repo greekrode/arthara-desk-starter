@@ -1,10 +1,12 @@
 // The desk's Worker. It serves the page (public/) and two kinds of JSON route, and is the only place the Arthara key is used.
 //   GET /api/tickers                      every listed company with its sector, industry and themes (cached a day)
+//   GET /api/view/BBRI                    an AI-written view from the facts of every tab (Workers AI, cached 10 minutes)
 //   GET /api/desk/BBRI/overview           one tab's facts and chart series (cached 10 minutes); tabs are the keys of SECTIONS
 // Cached answers are served by Cloudflare before this code runs, so only fresh work reaches the rate limits below.
 import { ArtharaError, SECTIONS, SECTION_COST, client, fetchCompanies } from './arthara.js';
 import { BUILDERS } from './facts.js';
 import { THEME_DRIVERS, driversFor } from './themes.js';
+import { INSTRUCTION, MODEL, SHAPE, checkCitations, factLines, readStance, textOf } from './view.js';
 
 const TICKER = /^[A-Z0-9]{1,8}$/;
 const TEN_MINUTES = 600;
@@ -58,11 +60,43 @@ async function section(env, name, ctx) {
   return { ...built, errors, calls: c.log };
 }
 
+const VIEW_TABS = ['overview', 'price', 'flow', 'value', 'macro'];
+
+/** The facts of every tab, gathered in parallel, and one question to the model. */
+async function view(env, ctx) {
+  const parts = await Promise.all(VIEW_TABS.map(async (name) => [name, await section(env, name, ctx)]));
+  const facts = {}, missing = [];
+  for (const [name, s] of parts) {
+    Object.assign(facts, s.facts);
+    for (const call of Object.keys(s.errors)) missing.push(`${name}.${call}`);
+  }
+  const res = await env.AI.run(MODEL, {
+    instructions: `${INSTRUCTION}\n\n${SHAPE}`,
+    input: `Company: ${ctx.company.name} (${ctx.ticker}).\nFacts, one per line as [fact key] = value (as of date):\n${factLines(facts)}${missing.length ? `\nNot loaded: ${missing.join(', ')}` : ''}`,
+    reasoning: { effort: 'low' },
+  });
+  const text = textOf(res).trim();
+  if (!text) throw new Error('The model returned no text.');
+  const cited = checkCitations(text, facts);
+  return { text, ...readStance(text), cited, invalid_keys: Object.keys(cited).filter((k) => !cited[k].ok), cited_count: Object.keys(cited).length, facts_used: Object.keys(facts).length, model: MODEL };
+}
+
 async function handle(request, env) {
   const url = new URL(request.url);
   if (url.pathname === '/api/tickers') {
     const data = await fetchCompanies(env, { themes: true });
     return json({ count: data.companies.length, themes_available: data.themes_available, themes: data.themes, tickers: data.companies }, 200, ONE_DAY);
+  }
+  const v = url.pathname.match(/^\/api\/view\/([^/]+)$/);
+  if (v) {
+    const ticker = decodeURIComponent(v[1]).toUpperCase();
+    if (!TICKER.test(ticker)) return json({ error: 'bad_ticker', message: 'A ticker is 1 to 8 letters or digits, such as BBRI.' }, 400);
+    const list = await companies(env);
+    const company = list.byTicker.get(ticker);
+    if (!company) return json({ error: 'unknown_ticker', message: `${ticker} is not a listed company. Search by name or code.` }, 404, TEN_MINUTES);
+    const limited = await overLimit(env, request, VIEW_TABS.reduce((n, t) => n + SECTION_COST[t], 0));
+    if (limited) return json({ error: 'rate_limited', message: limited }, 429);
+    return json({ ticker, ...(await view(env, contextFor(url, company, list))), written_at: new Date().toISOString() }, 200, TEN_MINUTES);
   }
   const m = url.pathname.match(/^\/api\/desk\/([^/]+)\/([a-z]+)$/);
   if (!m) return json({ error: 'not_found', message: 'Use /api/tickers or /api/desk/TICKER/SECTION' }, 404);

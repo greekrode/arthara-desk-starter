@@ -209,6 +209,40 @@ function renderMacro(d) {
   attachHover($('panel'), Object.fromEntries((d.series.drivers || []).map((dr) => [`macro-${dr.id}`, (i) => `<b>${shortDate(dr.dates[i])}</b><br>${esc(dr.name)} ${num(dr.values[i], 2)}`])));
 }
 
+// ---------------------------------------------------------------- The view: AI writes, from the facts only
+const views = new Map(); // ticker -> answer
+function viewHtml(d) {
+  // The text, with every [fact key] followed by its number and date; a key that is not in the facts is marked.
+  const body = esc(d.text).replace(/\*\*/g, '').replace(/\[([^\]\n]+)\]/g, (all, inner) => inner.split(/[,;\s]+/).filter(Boolean).map((k) => {
+    const c = d.cited[k];
+    return c?.ok ? `<span class="pill plain" title="${esc(k)}${c.date ? `, as of ${esc(c.date)}` : ''}"><code>${esc(k)}</code>&nbsp;${esc(c.value)}</span>`
+      : `<span class="pill down" title="This key is not in the facts"><code>${esc(k)}</code>&nbsp;not in the facts</span>`;
+  }).join(' '));
+  return body.replace(/\n/g, '<br>');
+}
+async function openView() {
+  const ticker = current;
+  const key = ticker;
+  if (!views.has(key)) $('panel').innerHTML = card('The view', 'written from the desk\'s facts', '<p class="note">Reading the facts of every tab and writing the view. This takes about 20 seconds.</p><div class="skeleton" style="margin:10px 0"></div>'+ '<div class="skeleton" style="margin:10px 0"></div><div class="skeleton" style="margin:10px 0"></div>', 's12');
+  try {
+    if (!views.has(key)) {
+      const res = await fetch(`/api/view/${ticker}?${context()}`);
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.message || d.error);
+      views.set(key, d);
+    }
+    if (current !== ticker || tab !== 'view') return;
+    const d = views.get(key);
+    const bad = d.invalid_keys || [];
+    $('panel').innerHTML = `<div class="grid">${card('The view', `written ${shortDate(d.written_at.slice(0, 10))} from ${d.facts_used} facts`,
+      `<p>${d.stance ? `<span class="pill">Stance: ${esc(d.stance)}</span>` : ''}${d.confidence ? `<span class="pill plain">Confidence: ${esc(d.confidence)}</span>` : ''}${d.cited_count === 0 ? '<span class="pill down">No fact keys cited</span>' : ''}${bad.length ? `<span class="pill down">${bad.length} cited key${bad.length === 1 ? '' : 's'} not in the facts</span>` : ''}</p>
+       <div class="prose">${viewHtml(d)}</div>
+       <p class="note">Every number is a fact computed by the desk, cited by its key and date. The model only writes the words. Not investment advice.</p>`, 's12')}</div>`;
+  } catch (e) {
+    if (current === ticker && tab === 'view') $('panel').innerHTML = card('The view', '', `<div class="state error">${esc(e.message)}</div>`, 's12');
+  }
+}
+
 // ---------------------------------------------------------------- tabs and loading
 // The tab bar is built from this list. `render(d)` draws the tab from /api/desk/:ticker/:id. A tab with its own route
 // (such as an AI view) gives `open()` instead and paints #panel itself.
@@ -218,6 +252,7 @@ const TABS = [
   { id: 'flow', label: 'Flow & owners', render: renderFlow },
   { id: 'value', label: 'Financials & value', render: renderValue },
   { id: 'macro', label: 'Macro', render: renderMacro },
+  { id: 'view', label: 'The view', open: openView },
 ];
 const tabById = (id) => TABS.find((t) => t.id === id) || TABS[0];
 $('tabs').innerHTML = TABS.map((t) => `<button role="tab" data-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('');
