@@ -196,7 +196,7 @@ const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(380), 
 const prices2y = (c, ticker) => c.all('/prices/daily', { ticker, from: back(740), adjusted: true, limit: 1000 }, 1);
 
 /** The calls each section makes, roughly: the rate limits charge this much per fresh section. Keep it in step with SECTIONS. */
-export const SECTION_COST = { overview: 1, price: 1 };
+export const SECTION_COST = { overview: 1, price: 1, flow: 4 };
 
 /**
  * One fetcher per tab, under the tab's name. It gets the request's client and context ({ ticker, company, peers, drivers, ... })
@@ -206,4 +206,12 @@ export const SECTION_COST = { overview: 1, price: 1 };
 export const SECTIONS = {
   overview: (c, { ticker }) => gather({ prices: () => prices(c, ticker) }),
   price: (c, { ticker }) => gather({ prices: () => prices2y(c, ticker) }),
+  // Foreign flow (about 6 weeks of days), broker net values summed over 30 days (granularity=period needs the Analyst plan),
+  // holders of 1% or more, and the foreign share of issued shares by month (4 months back, for "three months ago").
+  flow: (c, { ticker }) => gather({
+    foreign: () => c.all('/foreign-flow', { ticker, from: back(45), limit: 150 }, 1),
+    brokers: () => c.all('/broker-summary', { ticker, from: back(30), granularity: 'period', limit: 150 }, 1),
+    holders: () => c.all('/ownership/holders', { ticker, min_stake_pct: 1, limit: 150 }, 1),
+    composition: () => c.all('/ownership/composition', { ticker, from: back(130), limit: 20 }, 1),
+  }),
 };

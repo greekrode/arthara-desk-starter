@@ -1,6 +1,6 @@
 // The desk page. It asks the Worker for one tab at a time and draws it; it never computes a fact and never sees the key.
 // To add a tab: write its renderer below and add one line to TABS (see "How to add a tab" in AGENTS.md).
-import { attachHover, esc, lineChart, v } from './charts.js';
+import { attachHover, barChart, esc, lineChart, v } from './charts.js';
 
 const STARTERS = ['BBRI', 'ICBP', 'PTBA']; // shown under the search until you have your own recent tickers
 const $ = (id) => document.getElementById(id);
@@ -129,12 +129,39 @@ function renderPrice(d) {
   attachHover($('panel'), { pricetab: (i) => `<b>${shortDate(rows[i].date)}</b><br>Close ${num(rows[i].close)}<br>20-day ${num(rows[i].sma20)}<br>60-day ${num(rows[i].sma60)}` });
 }
 
+// ---------------------------------------------------------------- Flow & owners: who is buying, who owns it?
+function renderFlow(d) {
+  const f = d.facts, s = d.series;
+  const fdate = `as of ${shortDate(f['flow.last_date'])}`;
+  const bars = barChart((s.foreign || []).map((r, i, a) => ({ label: i % 5 === 0 || i === a.length - 1 ? shortDate(r.date).replace(/ 20\d\d$/, '') : '', value: r.net })),
+    { signed: true, values: false, h: 220, w: 760, fmt: (x) => idr(x, true) });
+  const brokerTable = (title, rows) => `<div class="micro">${esc(title)}</div><table><thead><tr><th>Broker</th><th class="n">Net value</th></tr></thead><tbody>${
+    rows.map((r) => `<tr><td>${esc(r.code)} · ${esc(titleName(r.name))}</td><td class="n ${tone(r.net)}">${idr(r.net, true)}</td></tr>`).join('') || '<tr><td colspan="2">No rows.</td></tr>'}</tbody></table>`;
+  const holderTable = `<table><thead><tr><th>Shareholder</th><th>Local or foreign</th><th class="n">Stake</th></tr></thead><tbody>${
+    (s.holders || []).map((h) => `<tr><td>${esc(titleName(h.name))}</td><td>${h.residency === 'foreign' ? 'Foreign' : 'Local'}</td><td class="n">${pct(h.stake_pct, 2, false)}</td></tr>`).join('') || '<tr><td colspan="3">No holders of 1% or more.</td></tr>'}</tbody></table>`;
+  $('panel').innerHTML = `<div class="grid">
+    ${card('Foreign net buying, each day', fdate, bars + '<p class="note">Green: foreigners bought more than they sold that day. Red: they sold more.</p>' + failed(d, 'foreign'), 's8')}
+    ${card('Foreign flow, 20 sessions', fdate, facts([
+      ['Foreign net, 20 sessions', idr(f['flow.foreign_net_20d_idr'], true), tone(f['flow.foreign_net_20d_idr'])],
+      ['Days foreigners bought more', isNum(f['flow.foreign_buy_days_20d']) ? `${f['flow.foreign_buy_days_20d']} of ${f['flow.sessions_20d']}` : 'n/a'],
+    ]), 's4')}
+    ${card('Brokers, 30 days', `to ${shortDate(f['brk.last_date'])}`, brokerTable('Bought the most', s.buyers || []) + brokerTable('Sold the most', s.sellers || []) + failed(d, 'brokers'), 's6')}
+    ${card('Who owns it', `holders of 1% or more, ${shortDate(f['own.last_date'])}`, holderTable + failed(d, 'holders'), 's6')}
+    ${card('Foreign share of the company', `as of ${shortDate(f['fshare.last_date'])}`, facts([
+      ['Foreign share now', pct(f['fshare.now_pct'], 2, false)],
+      [`Foreign share, ${shortDate(f['fshare.before_date'])}`, pct(f['fshare.before_pct'], 2, false)],
+      ['Change', pp(f['fshare.change_pp']), tone(f['fshare.change_pp'])],
+    ]) + failed(d, 'composition'), 's6')}
+  </div>`;
+}
+
 // ---------------------------------------------------------------- tabs and loading
 // The tab bar is built from this list. `render(d)` draws the tab from /api/desk/:ticker/:id. A tab with its own route
 // (such as an AI view) gives `open()` instead and paints #panel itself.
 const TABS = [
   { id: 'overview', label: 'Overview', render: renderOverview },
   { id: 'price', label: 'Price', render: renderPrice },
+  { id: 'flow', label: 'Flow & owners', render: renderFlow },
 ];
 const tabById = (id) => TABS.find((t) => t.id === id) || TABS[0];
 $('tabs').innerHTML = TABS.map((t) => `<button role="tab" data-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('');

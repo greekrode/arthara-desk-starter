@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildOverview, buildPrice } from '../src/facts.js';
+import { buildFlow, buildOverview, buildPrice } from '../src/facts.js';
 
 /** Weekday bars rising 10 a day from 1,000. */
 function bars(n, start = '2025-09-01') {
@@ -72,4 +72,41 @@ test('price: a short history leaves the long figures empty instead of guessing',
   assert.equal(facts['px.vs_sma200_pct'], null);
   assert.notEqual(facts['px.return_1m_pct'], null);
   assert.deepEqual(buildPrice({}).facts, {});
+});
+
+test('flow: foreign net over the last 20 sessions, with the days foreigners bought', () => {
+  // 25 sessions: the first 5 are huge sells that must stay out of the 20-day window; then +100, -50 alternating.
+  const foreign = Array.from({ length: 25 }, (_, i) => ({ date: `2026-11-${String(i + 1).padStart(2, '0')}`, foreign_net_value: i < 5 ? -1e12 : i % 2 ? -50 : 100 }));
+  const { facts, series } = buildFlow({ foreign: [...foreign].reverse() });
+  const w = foreign.slice(5);
+  assert.equal(facts['flow.foreign_net_20d_idr'], w.reduce((a, r) => a + r.foreign_net_value, 0));
+  assert.equal(facts['flow.foreign_buy_days_20d'], w.filter((r) => r.foreign_net_value > 0).length);
+  assert.equal(facts['flow.last_date'], '2026-11-25');
+  assert.equal(series.foreign.length, 25);
+});
+
+test('flow: the 5 biggest net buyers and sellers, shareholders of 1% or more, and the foreign share change', () => {
+  const brokers = [['A', 500], ['B', -900], ['C', 300], ['D', 100], ['E', -10], ['F', 700], ['G', -400], ['H', 50], ['I', 20], ['J', -1], ['K', 10]]
+    .map(([c, n]) => ({ broker_code: c, broker_name: c + ' Sekuritas', net_value: n, period_end: '2026-12-11' }));
+  const holders = [
+    { name: 'SMALL', stake_pct: 0.4, residency: 'local', date: '2026-11-30' },
+    { name: 'BIG', stake_pct: 53.08, residency: 'local', date: '2026-11-30' },
+    { name: 'FUND', stake_pct: 1.1, residency: 'foreign', date: '2026-11-30' },
+    { name: 'OLD', stake_pct: 9, residency: 'local', date: '2026-10-31' },
+  ];
+  const composition = [
+    { date: '2026-11-30', foreign_issued_pct: 25.26 }, { date: '2026-08-31', foreign_issued_pct: 26.24 },
+    { date: '2026-10-31', foreign_issued_pct: 25.48 }, { date: '2026-09-30', foreign_issued_pct: 26.4 },
+  ];
+  const { facts, series } = buildFlow({ brokers, holders, composition });
+  assert.deepEqual(series.buyers.map((b) => b.code), ['F', 'A', 'C', 'D', 'H']);
+  assert.deepEqual(series.sellers.map((b) => b.code), ['B', 'G', 'E', 'J']);
+  assert.deepEqual(series.holders.map((h) => [h.name, h.residency]), [['BIG', 'local'], ['FUND', 'foreign']]);
+  assert.equal(facts['own.last_date'], '2026-11-30');
+  assert.equal(facts['fshare.before_date'], '2026-08-31');
+  assert.equal(facts['fshare.change_pp'], -0.98);
+});
+
+test('flow: empty answers give no facts', () => {
+  assert.deepEqual(buildFlow({}).facts, {});
 });

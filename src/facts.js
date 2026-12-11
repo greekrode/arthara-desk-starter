@@ -71,6 +71,59 @@ export function buildPrice(raw) {
   return { facts, series: { prices: rows } };
 }
 
+// ---------------------------------------------------------------- Flow & owners
+
+/** Flow & owners: foreign flow (flow.*), brokers over 30 days (brk.*), holders of 1% or more (own.*), foreign share (fshare.*). */
+export function buildFlow(raw) {
+  const facts = {}, series = {};
+  const days = byDate(raw.foreign || []).filter((r) => Number.isFinite(r.foreign_net_value));
+  series.foreign = tail(days, 30).map((r) => ({ date: r.date, net: r.foreign_net_value }));
+  if (days.length) {
+    const t = tail(days, 20);
+    facts['flow.last_date'] = last(days).date;
+    facts['flow.foreign_net_20d_idr'] = sum(t.map((r) => r.foreign_net_value));
+    facts['flow.foreign_buy_days_20d'] = t.filter((r) => r.foreign_net_value > 0).length;
+    facts['flow.sessions_20d'] = t.length;
+  }
+  const brokers = (raw.brokers || []).filter((b) => Number.isFinite(b.net_value));
+  const pick = (sorted) => sorted.slice(0, 5).map((b) => ({ code: b.broker_code, name: b.broker_name, net: b.net_value }));
+  series.buyers = pick([...brokers].filter((b) => b.net_value > 0).sort((a, b) => b.net_value - a.net_value));
+  series.sellers = pick([...brokers].filter((b) => b.net_value < 0).sort((a, b) => a.net_value - b.net_value));
+  if (brokers.length) {
+    facts['brk.last_date'] = brokers.map((b) => b.period_end).filter(Boolean).sort().at(-1) ?? null;
+    facts['brk.top_buyer'] = series.buyers[0]?.code ?? null;
+    facts['brk.top_buyer_net_idr'] = series.buyers[0]?.net ?? null;
+    facts['brk.top_seller'] = series.sellers[0]?.code ?? null;
+    facts['brk.top_seller_net_idr'] = series.sellers[0]?.net ?? null;
+  }
+  const holders = byDate(raw.holders || []);
+  const newest = holders.length ? last(holders).date : null;
+  series.holders = holders.filter((h) => h.date === newest && h.stake_pct >= 1)
+    .sort((a, b) => b.stake_pct - a.stake_pct)
+    .map((h) => ({ name: h.name, stake_pct: h.stake_pct, residency: h.residency === 'foreign' ? 'foreign' : 'local' }));
+  if (newest) {
+    facts['own.last_date'] = newest;
+    facts['own.holders_1pct_count'] = series.holders.length;
+    facts['own.top_holder'] = series.holders[0]?.name ?? null;
+    facts['own.top_holder_stake_pct'] = series.holders[0]?.stake_pct ?? null;
+  }
+  const comp = byDate(raw.composition || []).filter((r) => Number.isFinite(r.foreign_issued_pct));
+  if (comp.length) {
+    const now = last(comp);
+    // Three months before the newest month, the closest earlier report.
+    // Reports are monthly, so compare calendar months (30 Nov back 3 months is the 31 Aug report, not the 31 Jul one).
+    const [y, m] = now.date.split('-').map(Number);
+    const t = new Date(Date.UTC(y, m - 1 - 3, 1)).toISOString().slice(0, 7);
+    const before = comp.filter((r) => r.date.slice(0, 7) <= t).at(-1) ?? null;
+    facts['fshare.last_date'] = now.date;
+    facts['fshare.now_pct'] = now.foreign_issued_pct;
+    facts['fshare.before_date'] = before?.date ?? null;
+    facts['fshare.before_pct'] = before?.foreign_issued_pct ?? null;
+    facts['fshare.change_pp'] = before ? round(now.foreign_issued_pct - before.foreign_issued_pct) : null;
+  }
+  return { facts, series };
+}
+
 // ---------------------------------------------------------------- the tabs
 
 // One builder per tab, under the same name as its fetcher in SECTIONS (src/arthara.js).
@@ -78,4 +131,5 @@ export function buildPrice(raw) {
 export const BUILDERS = {
   overview: buildOverview,
   price: buildPrice,
+  flow: buildFlow,
 };
