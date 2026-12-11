@@ -185,6 +185,30 @@ function renderValue(d) {
   $('panel').innerHTML = `<div class="grid">${valued}${peers}${other}</div>`;
 }
 
+// ---------------------------------------------------------------- Macro: what outside the company moves it?
+function renderMacro(d) {
+  const f = d.facts;
+  const basis = { theme: 'its theme', industry: 'its industry', default: 'a general rule' }[f['macro.basis']] || 'its business';
+  const intro = card('What moves it', `drivers chosen from ${basis}${f['macro.label'] ? `: ${esc(f['macro.label'])}` : ''}`,
+    `<p class="prose">${esc(f['macro.why'] || 'No reason given.')}</p><p class="note">Correlation measures how closely the stock followed each series over the past year. It describes the past; it does not forecast.</p>`, 's12');
+  const cards = (d.series.drivers || []).map((dr) => {
+    const p = `macro.${dr.id}`;
+    const money = dr.unit === 'pct' ? (x) => pct(x, 2, false) : (x) => num(x, Math.abs(x) < 100 ? 2 : 0);
+    const change = f[`${p}.change_6m`];
+    const unitLabel = f[`${p}.change_6m_unit`] === 'points' ? (isNum(change) ? pp(change).replace(' pp', ' points') : 'n/a') : pct(change, 1);
+    const chart = lineChart({ id: `macro-${dr.id}`, dates: dr.dates, fmt: money, w: 440, h: 220, dateFmt: shortDate,
+      lines: [{ values: dr.stock, color: v('--data-light'), width: 1.5 }, { values: dr.values, color: v('--data'), width: 2 }] });
+    return card(dr.name, `to ${shortDate(f[`${p}.last_date`])}`, legend([[dr.name, v('--data')], [`${current} price, scaled`, v('--data-light')]]) + chart + facts([
+      ['Latest', `${money(f[`${p}.last`])}`],
+      ['Change over 6 months', unitLabel, tone(change)],
+      [`Correlation, 1 year (${f[`${p}.correlation_basis`] || 'n/a'})`, isNum(f[`${p}.correlation_1y`]) ? signed(f[`${p}.correlation_1y`], Math.abs(f[`${p}.correlation_1y`]).toFixed(2)) : 'n/a'],
+    ]) + failed(d, dr.id), 's4');
+  });
+  const fails = Object.keys(d.errors || {}).filter((k) => k !== 'prices' && !(d.series.drivers || []).some((x) => x.id === k)).map((k) => `<div class="state error">${esc(k)}: ${esc(d.errors[k].code)}: ${esc(d.errors[k].message)}</div>`).join('');
+  $('panel').innerHTML = `<div class="grid">${intro}${cards.join('')}${fails ? card('Not loaded', '', fails, 's12') : ''}</div>`;
+  attachHover($('panel'), Object.fromEntries((d.series.drivers || []).map((dr) => [`macro-${dr.id}`, (i) => `<b>${shortDate(dr.dates[i])}</b><br>${esc(dr.name)} ${num(dr.values[i], 2)}`])));
+}
+
 // ---------------------------------------------------------------- tabs and loading
 // The tab bar is built from this list. `render(d)` draws the tab from /api/desk/:ticker/:id. A tab with its own route
 // (such as an AI view) gives `open()` instead and paints #panel itself.
@@ -193,6 +217,7 @@ const TABS = [
   { id: 'price', label: 'Price', render: renderPrice },
   { id: 'flow', label: 'Flow & owners', render: renderFlow },
   { id: 'value', label: 'Financials & value', render: renderValue },
+  { id: 'macro', label: 'Macro', render: renderMacro },
 ];
 const tabById = (id) => TABS.find((t) => t.id === id) || TABS[0];
 $('tabs').innerHTML = TABS.map((t) => `<button role="tab" data-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('');

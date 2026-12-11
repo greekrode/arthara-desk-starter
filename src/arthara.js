@@ -199,7 +199,7 @@ const SNAPSHOT_FIELDS = ['profitability.roe_pct', 'profitability.net_margin_pct'
   'dividend.yield_ttm_pct', 'leverage.net_debt_to_equity'];
 
 /** The calls each section makes, roughly: the rate limits charge this much per fresh section. Keep it in step with SECTIONS. */
-export const SECTION_COST = { overview: 1, price: 1, flow: 4, value: 6 };
+export const SECTION_COST = { overview: 1, price: 1, flow: 4, value: 6, macro: 8 };
 
 /**
  * One fetcher per tab, under the tab's name. It gets the request's client and context ({ ticker, company, peers, drivers, ... })
@@ -209,6 +209,12 @@ export const SECTION_COST = { overview: 1, price: 1, flow: 4, value: 6 };
 export const SECTIONS = {
   overview: (c, { ticker }) => gather({ prices: () => prices(c, ticker) }),
   price: (c, { ticker }) => gather({ prices: () => prices2y(c, ticker) }),
+  // The stock's two years of prices (the same call as the Price tab) and each macro driver over two years: one call per driver
+  // (a daily series costs a few units, a monthly one 1), so cost is about 1 + 3 x 2.
+  macro: (c, { ticker, drivers }) => gather({
+    prices: () => prices2y(c, ticker),
+    ...Object.fromEntries(drivers.map((id) => [id, () => c.call(`/macro/series/${id}`, { from: back(740), limit: 1000 })])),
+  }),
   // Valuation of the company and its peers (batched: up to 11 tickers, 3 calls on the Analyst plan), the company's latest
   // figures, and its quarterly income statement (one call returns every line for every quarter).
   value: (c, { ticker, peers }) => gather({

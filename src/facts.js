@@ -1,4 +1,5 @@
-import { rsi, sma } from './indicators.js';
+import { correlation, resample, rsi, sma } from './indicators.js';
+import { MACRO_NAMES } from './themes.js';
 
 // Turns raw Arthara rows into named facts, one builder per tab. Pure: no calls, no clock.
 // Every number the page shows and every number the model may cite is computed here, never by the model.
@@ -225,6 +226,77 @@ export function buildValue(raw, ctx = {}) {
   return { facts, series };
 }
 
+// ---------------------------------------------------------------- Macro
+
+const dayShift = (date, days) => new Date(new Date(date + 'T00:00:00Z').getTime() + days * 86400000).toISOString().slice(0, 10);
+
+/** The last row on or before a date. */
+const asOfDate = (rows, date) => { let hit = null; for (const r of rows) { if (r.date <= date) hit = r; else break; } return hit; };
+
+/**
+ * One driver against the stock: its latest value, its change over 6 months and the correlation over one year of its changes
+ * with the stock's returns, weekly for daily and weekly series and monthly for monthly ones. A measure of the past only.
+ */
+export function driverFacts(id, series, bars, unit) {
+  const rows = byDate((series || []).filter((r) => Number.isFinite(r.value)));
+  const out = {};
+  if (!rows.length) return out;
+  const lastRow = last(rows);
+  const p = `macro.${id}`;
+  out[`${p}.last`] = round(lastRow.value);
+  out[`${p}.last_date`] = lastRow.date;
+  const ago = asOfDate(rows, dayShift(lastRow.date, -182));
+  // Rates and growth rates change in points; levels and prices in percent.
+  const inPoints = unit === 'pct' || rows.some((r) => r.value <= 0);
+  out[`${p}.change_6m`] = ago ? (inPoints ? round(lastRow.value - ago.value) : change(lastRow.value, ago.value)) : null;
+  out[`${p}.change_6m_unit`] = inPoints ? 'points' : 'percent';
+  const monthly = rows.length > 1 && (new Date(rows[rows.length - 1].date) - new Date(rows[0].date)) / (rows.length - 1) / 86400000 > 20;
+  const period = monthly ? 'M' : 'W';
+  const since = dayShift(last(bars).date, -365);
+  const a = resample(rows.filter((r) => r.date >= dayShift(since, monthly ? -31 : -7)), period);
+  const b = resample(bars.filter((r) => r.date >= dayShift(since, monthly ? -31 : -7)).map((r) => ({ date: r.date, value: r.close })), period);
+  const keys = [...a.keys()].filter((k) => b.has(k)).sort();
+  const dx = [], dy = [];
+  for (let i = 1; i < keys.length; i++) {
+    const [x0, x1, y0, y1] = [a.get(keys[i - 1]), a.get(keys[i]), b.get(keys[i - 1]), b.get(keys[i])];
+    dx.push(inPoints ? x1 - x0 : x1 / x0 - 1);
+    dy.push(y1 / y0 - 1);
+  }
+  const r = correlation(dx, dy);
+  out[`${p}.correlation_1y`] = r === null ? null : round(r);
+  out[`${p}.correlation_obs`] = dx.length;
+  out[`${p}.correlation_basis`] = monthly ? 'monthly changes' : 'weekly changes';
+  return out;
+}
+
+/** Macro: the drivers picked for the company (ctx.macro, from src/themes.js), each with its facts and a chart with the stock scaled behind it. */
+export function buildMacro(raw, ctx = {}) {
+  const facts = {}, series = { drivers: [] };
+  const bars = priceBars(raw.prices);
+  const macro = ctx.macro || {};
+  facts['macro.basis'] = macro.basis ?? null;
+  facts['macro.label'] = macro.label ?? null;
+  facts['macro.why'] = macro.why ?? null;
+  facts['macro.driver_ids'] = (ctx.drivers || []).join(',');
+  if (bars.length) facts['px.last_date'] = last(bars).date;
+  for (const id of ctx.drivers || []) {
+    const data = raw[id];
+    if (!data) continue;
+    const rows = byDate((data.data || []).filter((r) => Number.isFinite(r.value)));
+    if (!rows.length) continue;
+    Object.assign(facts, bars.length ? driverFacts(id, rows, bars, data.meta?.series?.unit ?? rows[0].unit) : {});
+    const lo = Math.min(...rows.map((r) => r.value)), hi = Math.max(...rows.map((r) => r.value));
+    const cLo = Math.min(...bars.map((b) => b.close)), cHi = Math.max(...bars.map((b) => b.close));
+    let j = 0, close = null;
+    const scaled = rows.map((r) => {
+      while (j < bars.length && bars[j].date <= r.date) close = bars[j++].close;
+      return close === null || cHi === cLo ? null : round(lo + ((close - cLo) / (cHi - cLo)) * (hi - lo), 4);
+    });
+    series.drivers.push({ id, name: MACRO_NAMES[id] || id, unit: data.meta?.series?.unit ?? rows[0].unit, dates: rows.map((r) => r.date), values: rows.map((r) => r.value), stock: scaled });
+  }
+  return { facts, series };
+}
+
 // ---------------------------------------------------------------- the tabs
 
 // One builder per tab, under the same name as its fetcher in SECTIONS (src/arthara.js).
@@ -234,4 +306,5 @@ export const BUILDERS = {
   price: buildPrice,
   flow: buildFlow,
   value: buildValue,
+  macro: buildMacro,
 };

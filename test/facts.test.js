@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFlow, buildOverview, buildPrice, buildValue, pickYardstick, quarters } from '../src/facts.js';
+import { buildFlow, buildMacro, buildOverview, driverFacts, buildPrice, buildValue, pickYardstick, quarters } from '../src/facts.js';
 
 /** Weekday bars rising 10 a day from 1,000. */
 function bars(n, start = '2025-09-01') {
@@ -167,4 +167,56 @@ test('quarters: banks use interest income, only the last 8 quarters with a profi
   assert.equal(q.length, 8);
   assert.equal(q[0].period, '2024Q3');
   assert.equal(q.at(-1).revenue, 1000);
+});
+
+/** Weekday bars with a given close for each of n sessions from 2026-01-05. */
+function closes(values) {
+  const out = [];
+  const d = new Date('2026-01-05T00:00:00Z');
+  for (const c of values) {
+    while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() + 1);
+    out.push({ date: d.toISOString().slice(0, 10), close: c });
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+test('macro: a series that moves with the stock correlates +1, one that moves against it -1, and the 6-month change is read from the date', () => {
+  // 40 weeks, 5 sessions each. The stock's weekly close is 100 * 1.02^k with a wobble; the driver copies it and its mirror.
+  const weekly = Array.from({ length: 40 }, (_, k) => 100 * (1 + 0.05 * Math.sin(k)) ** 1);
+  const bars = closes(weekly.flatMap((w) => [w, w, w, w, w]));
+  const dates = bars.filter((_, i) => i % 5 === 4).map((b) => b.date);
+  const same = dates.map((date, k) => ({ date, value: weekly[k] * 2 }));
+  const mirror = dates.map((date, k) => ({ date, value: 1000 / weekly[k] }));
+  const up = driverFacts('x.same', same, bars, 'index');
+  const down = driverFacts('x.mirror', mirror, bars, 'index');
+  assert.ok(up['macro.x.same.correlation_1y'] > 0.97, String(up['macro.x.same.correlation_1y']));
+  assert.ok(down['macro.x.mirror.correlation_1y'] < -0.9, String(down['macro.x.mirror.correlation_1y']));
+  assert.equal(up['macro.x.same.correlation_basis'], 'weekly changes');
+  assert.equal(up['macro.x.same.last'], round2(same.at(-1).value));
+  const ago = same.filter((r) => r.date <= new Date(new Date(same.at(-1).date).getTime() - 182 * 86400000).toISOString().slice(0, 10)).at(-1);
+  assert.equal(up['macro.x.same.change_6m'], round2(100 * (same.at(-1).value / ago.value - 1)));
+});
+const round2 = (x) => Math.round(x * 100) / 100;
+
+test('macro: a monthly rate changes in points and is correlated on monthly changes; no overlap gives no correlation', () => {
+  const bars = closes(Array.from({ length: 300 }, (_, i) => 1000 + i));
+  const months = ['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08'];
+  const rate = months.map((m, i) => ({ date: `${m}-01`, value: 5 + i * 0.25 }));
+  const f = driverFacts('id.policy_rate', rate, bars, 'pct');
+  assert.equal(f['macro.id.policy_rate.change_6m_unit'], 'points');
+  assert.equal(f['macro.id.policy_rate.change_6m'], 1.75);
+  assert.equal(f['macro.id.policy_rate.correlation_basis'], 'monthly changes');
+  assert.deepEqual(driverFacts('none', [], bars, 'pct'), {});
+});
+
+test('macro: the chart scales the stock into the driver range, and a driver that failed is left out', () => {
+  const bars = closes([10, 20, 30]);
+  const rows = bars.map((b, i) => ({ date: b.date, value: 100 + i * 10 }));
+  const { facts, series } = buildMacro({ prices: bars, 'commodity.x': { data: rows, meta: { series: { unit: 'currency' } } } },
+    { drivers: ['commodity.x', 'fx.gone'], macro: { basis: 'theme', label: 'Coal', why: 'Because.' } });
+  assert.equal(series.drivers.length, 1);
+  assert.deepEqual(series.drivers[0].stock, [100, 110, 120]);
+  assert.equal(facts['macro.why'], 'Because.');
+  assert.equal(facts['macro.driver_ids'], 'commodity.x,fx.gone');
 });
