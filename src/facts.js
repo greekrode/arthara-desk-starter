@@ -124,6 +124,107 @@ export function buildFlow(raw) {
   return { facts, series };
 }
 
+// ---------------------------------------------------------------- Financials & value
+
+export const YARDSTICKS = {
+  pb: { label: 'P/B', field: 'pb' }, pe: { label: 'P/E', field: 'pe' },
+  ev_ebitda: { label: 'EV/EBITDA', field: 'ev_ebitda' }, ev_sales: { label: 'EV/Sales', field: 'ev_sales' },
+};
+
+/**
+ * The valuation yardstick for a company, picked from what it does (its statement template and its IDX-IC industry, which is
+ * finer than the sector), never from the sector label alone. A company that lost money gets EV/Sales.
+ * Returns { key, why }.
+ */
+export function pickYardstick({ template = 'general', industryCode = '', industry = '', subIndustry = '', lostMoney = false }) {
+  const name = subIndustry && subIndustry !== industry ? `${industry} (${subIndustry})` : industry;
+  if (['bank', 'insurance', 'financing', 'securities'].includes(template) || industryCode.startsWith('G')) {
+    return { key: 'pb', why: `${name || template} earn from their balance sheet: price to book, read with return on equity. Enterprise value does not apply.` };
+  }
+  if (/holding/i.test(name) || industryCode.startsWith('C31')) {
+    return { key: 'pb', why: `${name} is a holding company: its parts are valued one by one (sum of the parts); price to book stands in for that.` };
+  }
+  if (template === 'property' || industryCode.startsWith('H')) {
+    return { key: 'pb', why: `${name} is a property developer: the yardstick is the discount to net asset value; net asset value is not in the data, so price to book stands in.` };
+  }
+  if (lostMoney) return { key: 'ev_sales', why: `${name || 'The company'} lost money over the last 12 months, so earnings multiples mean nothing: enterprise value to sales.` };
+  if (/^(A|B|J)/.test(industryCode) || industryCode.startsWith('D23')) {
+    return { key: 'ev_ebitda', why: `${name} is capital heavy and carries debt: enterprise value to operating cash earnings (EV/EBITDA).` };
+  }
+  return { key: 'pe', why: `${name || 'The company'} is an ordinary earner (consumer, retail, healthcare, industrial or services): price to earnings.` };
+}
+
+const QUARTER_LINES = ['SalesAndRevenue', 'InterestIncome', 'RevenueFromInsurancePremiums'];
+const PROFIT_LINE = 'ProfitLossAttributableToParentEntity';
+const valueOf = (row, key) => row?.values?.[key]?.value ?? null;
+const reasonOf = (row, key) => row?.values?.[key]?.display?.reason ?? null;
+
+/** Quarterly revenue and profit to parent, the last 8 quarters with data, oldest first. */
+export function quarters(income) {
+  const rows = (income || []).filter((r) => r.period_type === 'quarter' && r.value !== null && r.value !== undefined);
+  const revenueLine = QUARTER_LINES.find((l) => rows.some((r) => r.line_id === l));
+  const by = new Map();
+  for (const r of rows) {
+    if (r.line_id !== revenueLine && r.line_id !== PROFIT_LINE) continue;
+    const q = by.get(r.period) || { period: r.period, period_end: r.period_end };
+    q[r.line_id === PROFIT_LINE ? 'profit' : 'revenue'] = r.value;
+    by.set(r.period, q);
+  }
+  return tail([...by.values()].filter((q) => q.profit !== undefined).sort((a, b) => a.period_end.localeCompare(b.period_end)), 8);
+}
+
+/**
+ * Financials & value: the yardstick and why (val.*), the other figures with their periods (fin.*), the quarters (qtr.*).
+ * Peer multiples are read from the valuation rows; the company is the row for ctx.ticker.
+ */
+export function buildValue(raw, ctx = {}) {
+  const facts = {}, series = {};
+  const rows = raw.valuation || [];
+  const own = rows.find((r) => r.ticker === ctx.ticker) || null;
+  const qs = quarters(raw.income);
+  const ttm = qs.length >= 4 ? sum(tail(qs, 4).map((q) => q.profit)) : null;
+  const co = ctx.company || {};
+  const pe = valueOf(own, 'pe');
+  const lostMoney = (ttm !== null && ttm < 0) || (own && !(pe > 0) && reasonOf(own, 'pe') !== 'not_for_financials');
+  const pick = pickYardstick({ template: own?.template, industryCode: co.industry_code || '', industry: co.industry || '', subIndustry: co.sub_industry || '', lostMoney });
+  const y = YARDSTICKS[pick.key];
+  facts['val.yardstick'] = y.label;
+  facts['val.yardstick_why'] = pick.why;
+  if (own) {
+    facts['val.last_date'] = own.latest_period_end;
+    facts['val.period'] = own.latest_period;
+    facts['val.template'] = own.template;
+    facts['val.value'] = round(valueOf(own, y.field));
+    facts['val.pe'] = round(pe);
+    facts['val.pb'] = round(valueOf(own, 'pb'));
+    facts['val.ev_ebitda'] = round(valueOf(own, 'ev_ebitda'));
+    facts['val.ev_ebitda_reason'] = reasonOf(own, 'ev_ebitda');
+    const peers = rows.filter((r) => r.ticker !== ctx.ticker).map((r) => valueOf(r, y.field)).filter((x) => x !== null && x > 0);
+    facts['val.peer_count'] = peers.length;
+    facts['val.peer_median'] = round(median(peers));
+    facts['val.gap_pct'] = facts['val.value'] !== null && facts['val.peer_median'] ? change(facts['val.value'], facts['val.peer_median']) : null;
+  }
+  const snap = Object.fromEntries((raw.snapshot || []).map((r) => [r.field, r]));
+  for (const [key, field] of [['roe_pct', 'profitability.roe_pct'], ['net_margin_pct', 'profitability.net_margin_pct'], ['revenue_growth_pct', 'growth.revenue_yoy_pct'],
+    ['profit_growth_pct', 'growth.net_income_yoy_pct'], ['dividend_yield_pct', 'dividend.yield_ttm_pct'], ['net_debt_to_equity', 'leverage.net_debt_to_equity']]) {
+    facts[`fin.${key}`] = round(snap[field]?.value);
+    facts[`fin.${key}_period`] = snap[field] ? `${snap[field].period} (${snap[field].period_type.replace('_', ' ')})` : null;
+  }
+  if (qs.length) {
+    facts['qtr.last_date'] = last(qs).period_end;
+    facts['qtr.last_period'] = last(qs).period;
+    facts['qtr.revenue_idr'] = last(qs).revenue ?? null;
+    facts['qtr.profit_idr'] = last(qs).profit;
+    facts['qtr.profit_ttm_idr'] = ttm;
+  }
+  series.quarters = qs;
+  series.peers = rows.map((r) => ({
+    ticker: r.ticker, yardstick: valueOf(r, y.field), reason: reasonOf(r, y.field), pe: valueOf(r, 'pe'), pb: valueOf(r, 'pb'),
+    ev_ebitda: valueOf(r, 'ev_ebitda'), ev_ebitda_reason: reasonOf(r, 'ev_ebitda'), period: r.latest_period, self: r.ticker === ctx.ticker,
+  }));
+  return { facts, series };
+}
+
 // ---------------------------------------------------------------- the tabs
 
 // One builder per tab, under the same name as its fetcher in SECTIONS (src/arthara.js).
@@ -132,4 +233,5 @@ export const BUILDERS = {
   overview: buildOverview,
   price: buildPrice,
   flow: buildFlow,
+  value: buildValue,
 };

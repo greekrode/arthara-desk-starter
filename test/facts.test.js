@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildFlow, buildOverview, buildPrice } from '../src/facts.js';
+import { buildFlow, buildOverview, buildPrice, buildValue, pickYardstick, quarters } from '../src/facts.js';
 
 /** Weekday bars rising 10 a day from 1,000. */
 function bars(n, start = '2025-09-01') {
@@ -109,4 +109,62 @@ test('flow: the 5 biggest net buyers and sellers, shareholders of 1% or more, an
 
 test('flow: empty answers give no facts', () => {
   assert.deepEqual(buildFlow({}).facts, {});
+});
+
+test('yardstick: a bank gets P/B, a coal miner EV/EBITDA, a food maker P/E, a loss maker EV/Sales', () => {
+  assert.equal(pickYardstick({ template: 'bank', industryCode: 'G11', industry: 'Banks' }).key, 'pb');
+  assert.equal(pickYardstick({ template: 'general', industryCode: 'A12', industry: 'Coal' }).key, 'ev_ebitda');
+  assert.equal(pickYardstick({ template: 'general', industryCode: 'J31', industry: 'Telecommunication Service' }).key, 'ev_ebitda');
+  assert.equal(pickYardstick({ template: 'general', industryCode: 'D22', industry: 'Processed Foods' }).key, 'pe');
+  assert.equal(pickYardstick({ template: 'general', industryCode: 'I11', lostMoney: true }).key, 'ev_sales');
+  assert.equal(pickYardstick({ template: 'general', industryCode: 'C31', industry: 'Multi-sector Holdings' }).key, 'pb');
+  const prop = pickYardstick({ template: 'property', industryCode: 'H11', industry: 'Real Estate' });
+  assert.equal(prop.key, 'pb');
+  assert.match(prop.why, /net asset value/);
+  // a bank that lost money is still a bank
+  assert.equal(pickYardstick({ template: 'bank', industryCode: 'G11', lostMoney: true }).key, 'pb');
+});
+
+const val = (ticker, v) => ({ ticker, template: 'general', latest_period: '2026Q3', latest_period_end: '2026-09-30', values: { pe: { value: v.pe ?? null }, pb: { value: v.pb ?? null }, ev_ebitda: { value: v.ev ?? null, display: v.ev == null ? { reason: 'not_for_financials' } : undefined } } });
+
+test('value: the company value, the median of its peers (not itself) and the gap', () => {
+  const raw = { valuation: [val('AAA', { pe: 12, pb: 2, ev: 8 }), val('B', { pe: 10 }), val('C', { pe: 20 }), val('D', { pe: 14 }), val('E', { pe: null })] };
+  const income = [];
+  for (const [p, e, r, n] of [['2025Q4', '2025-12-31', 10, 1], ['2026Q1', '2026-03-31', 11, 2], ['2026Q2', '2026-06-30', 12, 3], ['2026Q3', '2026-09-30', 13, 4]]) {
+    income.push({ period_type: 'quarter', period: p, period_end: e, line_id: 'SalesAndRevenue', value: r }, { period_type: 'quarter', period: p, period_end: e, line_id: 'ProfitLossAttributableToParentEntity', value: n });
+  }
+  const { facts, series } = buildValue({ ...raw, income }, { ticker: 'AAA', company: { industry_code: 'D22', industry: 'Processed Foods' } });
+  assert.equal(facts['val.yardstick'], 'P/E');
+  assert.equal(facts['val.value'], 12);
+  assert.equal(facts['val.peer_count'], 3); // E has no P/E and AAA is not its own peer
+  assert.equal(facts['val.peer_median'], 14);
+  assert.equal(facts['val.gap_pct'], -14.29);
+  assert.equal(facts['val.last_date'], '2026-09-30');
+  assert.equal(facts['qtr.profit_ttm_idr'], 10);
+  assert.equal(series.quarters.length, 4);
+  assert.equal(series.peers[0].self, true);
+});
+
+test('value: a company that lost money over 12 months is valued on EV/Sales; a bank shows why EV is missing', () => {
+  const income = ['2025Q4', '2026Q1', '2026Q2', '2026Q3'].map((p, i) => ({ period_type: 'quarter', period: p, period_end: `2026-0${i * 3 + 3}-28`, line_id: 'ProfitLossAttributableToParentEntity', value: -5 }));
+  const loss = buildValue({ valuation: [{ ...val('LOSS', { pe: null }), values: { pe: { value: null }, ev_sales: { value: 3.5 } } }], income }, { ticker: 'LOSS', company: { industry_code: 'I11' } });
+  assert.equal(loss.facts['val.yardstick'], 'EV/Sales');
+  assert.equal(loss.facts['val.value'], 3.5);
+  const bank = buildValue({ valuation: [{ ...val('BANK', { pe: 7, pb: 1.3 }), template: 'bank' }] }, { ticker: 'BANK', company: { industry_code: 'G11', industry: 'Banks' } });
+  assert.equal(bank.facts['val.yardstick'], 'P/B');
+  assert.equal(bank.facts['val.ev_ebitda'], null);
+  assert.equal(bank.facts['val.ev_ebitda_reason'], 'not_for_financials');
+});
+
+test('quarters: banks use interest income, only the last 8 quarters with a profit are kept, oldest first', () => {
+  const rows = [];
+  for (let i = 1; i <= 10; i++) {
+    const period = `${2024 + Math.floor((i - 1) / 4)}Q${((i - 1) % 4) + 1}`;
+    const end = `${2024 + Math.floor((i - 1) / 4)}-${String(((i - 1) % 4) * 3 + 3).padStart(2, '0')}-28`;
+    rows.push({ period_type: 'quarter', period, period_end: end, line_id: 'InterestIncome', value: i * 100 }, { period_type: 'quarter', period, period_end: end, line_id: 'ProfitLossAttributableToParentEntity', value: i });
+  }
+  const q = quarters(rows.reverse());
+  assert.equal(q.length, 8);
+  assert.equal(q[0].period, '2024Q3');
+  assert.equal(q.at(-1).revenue, 1000);
 });

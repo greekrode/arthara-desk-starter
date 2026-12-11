@@ -1,6 +1,6 @@
 // The desk page. It asks the Worker for one tab at a time and draws it; it never computes a fact and never sees the key.
 // To add a tab: write its renderer below and add one line to TABS (see "How to add a tab" in AGENTS.md).
-import { attachHover, barChart, esc, lineChart, v } from './charts.js';
+import { attachHover, barChart, esc, groupedBars, lineChart, v } from './charts.js';
 
 const STARTERS = ['BBRI', 'ICBP', 'PTBA']; // shown under the search until you have your own recent tickers
 const $ = (id) => document.getElementById(id);
@@ -155,6 +155,36 @@ function renderFlow(d) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- Financials & value: is it earning its price?
+function renderValue(d) {
+  const f = d.facts, s = d.series;
+  const y = f['val.yardstick'] || 'n/a';
+  const cell = (x, reason) => (isNum(x) ? times(x, 2) : esc(NA_REASON[reason] || (reason ? reason : 'n/a')));
+  const per = (k) => { const p = f[`fin.${k}_period`]; return p ? ` <span class="muted">${esc(p)}</span>` : ''; };
+  const fin = (label, k, fmt, signedTone) => [label, `${fmt(f[`fin.${k}`])}${per(k)}`, signedTone ? tone(f[`fin.${k}`]) : ''];
+  const valued = card('How this company is valued', f['val.period'] ? `${esc(f['val.period'])} financials, to ${shortDate(f['val.last_date'])}` : '', `
+    <div class="cols2"><div>
+      <p class="prose"><b>${esc(y)}</b> is the yardstick. ${esc(f['val.yardstick_why'] || '')}</p>
+      ${f['val.template'] === 'property' || /net asset/.test(f['val.yardstick_why'] || '') ? '<p class="note">Net asset value is not available here, so price to book is the stand-in.</p>' : ''}
+    </div><div>${facts([
+      [`${y} now`, times(f['val.value'], 2)],
+      [`Peer median ${y} (${f['val.peer_count'] ?? 0} peers)`, times(f['val.peer_median'], 2)],
+      ['Gap to the peer median', pct(f['val.gap_pct'], 0)],
+    ])}</div></div>` + failed(d, 'valuation'), 's12');
+  const cols = [['pe', 'P/E', 'pe'], ['pb', 'P/B', 'pb'], ['ev_ebitda', 'EV/EBITDA', 'ev_ebitda_reason']].filter(([k]) => k !== { 'P/E': 'pe', 'P/B': 'pb', 'EV/EBITDA': 'ev_ebitda' }[y]);
+  const peerRows = (s.peers || []).map((r) => `<tr class="${r.self ? 'self' : ''}"><td>${esc(r.ticker)}</td><td class="n">${cell(r.yardstick, r.reason)}</td>${cols.map(([k, , rk]) => `<td class="n">${cell(r[k], k === 'ev_ebitda' ? r.ev_ebitda_reason : null)}</td>`).join('')}</tr>`).join('');
+  const peers = card('Against its peers', `${esc(f['val.period'] || '')} financials`, `<div class="table-scroll"><table><thead><tr><th>Company</th><th class="n">${esc(y)}</th>${cols.map(([, h]) => `<th class="n">${h}</th>`).join('')}</tr></thead><tbody>${peerRows || '<tr><td colspan="4">No peers.</td></tr>'}</tbody></table></div>`, 's6');
+  const q = s.quarters || [];
+  const bars = q.length ? legend([['Revenue', v('--data')], ['Net profit', v('--ember')]]) + groupedBars(q.map((x) => x.period.replace(/^20/, '')), [
+    { name: 'Revenue', values: q.map((x) => x.revenue ?? null), color: v('--data') }, { name: 'Net profit', values: q.map((x) => x.profit), color: v('--ember') }], { fmt: (x) => idr(x) }) : '<div class="state">No quarterly figures.</div>';
+  const other = card('Quarters and key figures', `last quarter ${esc(f['qtr.last_period'] || 'n/a')}, to ${shortDate(f['qtr.last_date'])}`, bars + failed(d, 'income') + facts([
+    fin('Return on equity', 'roe_pct', (x) => pct(x, 1, false)), fin('Net margin', 'net_margin_pct', (x) => pct(x, 1, false)),
+    fin('Revenue growth', 'revenue_growth_pct', (x) => pct(x, 1), true), fin('Profit growth', 'profit_growth_pct', (x) => pct(x, 1), true),
+    fin('Dividend yield', 'dividend_yield_pct', (x) => pct(x, 1, false)), fin('Net debt to equity', 'net_debt_to_equity', (x) => times(x, 2)),
+  ]) + failed(d, 'snapshot'), 's6');
+  $('panel').innerHTML = `<div class="grid">${valued}${peers}${other}</div>`;
+}
+
 // ---------------------------------------------------------------- tabs and loading
 // The tab bar is built from this list. `render(d)` draws the tab from /api/desk/:ticker/:id. A tab with its own route
 // (such as an AI view) gives `open()` instead and paints #panel itself.
@@ -162,6 +192,7 @@ const TABS = [
   { id: 'overview', label: 'Overview', render: renderOverview },
   { id: 'price', label: 'Price', render: renderPrice },
   { id: 'flow', label: 'Flow & owners', render: renderFlow },
+  { id: 'value', label: 'Financials & value', render: renderValue },
 ];
 const tabById = (id) => TABS.find((t) => t.id === id) || TABS[0];
 $('tabs').innerHTML = TABS.map((t) => `<button role="tab" data-tab="${esc(t.id)}">${esc(t.label)}</button>`).join('');
