@@ -1,21 +1,137 @@
-# Prompts
+# Build your desk, one prompt at a time
 
-Two ways to get your own desk with an AI coding agent that can run commands in a terminal (Claude Code, Codex, Gemini CLI, Cursor, Copilot in VS Code, or similar). Either way you end with a website on Cloudflare's free plan, and your Arthara key never goes into the chat: you type it yourself when Wrangler asks.
+You start from a simple canvas: a page with a search box and one Overview tab, the server that keeps your Arthara key secret, and the tests. Each prompt below adds one tab. Paste them in order into your coding agent (Claude Code, Codex, Gemini CLI, Cursor, Copilot in VS Code), inside your my-alpha-desk folder. After each one, open your desk and check two numbers.
 
-## 1. Start from this template (about 15 minutes)
+Behind, or a step went wrong? Use the catch-up prompt at the end to jump to the template's copy of any step.
+
+## Step 1 · Put the canvas online (about 12 minutes)
 
 ```text
-Set up my Arthara alpha desk website from the template at https://github.com/greekrode/arthara-desk-starter, in a new folder called my-alpha-desk. Read AGENTS.md and DESIGN.md in it first and follow them. Then, one step at a time:
-1. Check that Node.js 20 or newer is installed (node -v). If it is missing or older, stop and tell me how to install it on my computer.
+Set up my Arthara alpha desk from the template at https://github.com/greekrode/arthara-desk-starter, in a new folder called my-alpha-desk. Read AGENTS.md and DESIGN.md in it first and follow them. Then, one step at a time:
+1. Check that Node.js 20 or newer is installed (node -v). If it is missing or older, stop and tell me how to install it.
 2. Get the code: git clone the repository into my-alpha-desk. If git is not installed, download https://github.com/greekrode/arthara-desk-starter/archive/refs/heads/main.zip, unzip it, and rename the folder it makes (arthara-desk-starter-main) to my-alpha-desk.
 3. In my-alpha-desk, run npm install and npm test.
 4. Change "name" in wrangler.jsonc to my-alpha-desk-<my first name in lowercase letters>.
 5. Tell me to run these two commands myself, in my own terminal inside my-alpha-desk, and wait until I say done: npx wrangler login, then npx wrangler secret put ARTHARA_API_KEY. Never ask me to paste the key into this chat.
 6. Run npx wrangler deploy and give me the address it prints.
-7. Open the address, search BBRI, open every tab (Signals too), and tell me if any panel shows an error.
+7. Open the address, search BBRI, and tell me its last close and the date shown.
 ```
 
-## 2. Build it from nothing (about 90 minutes)
+## Step 2 · Price: is it going somewhere? (about 8 minutes)
+
+```text
+Add a Price tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers one question: is the price going somewhere?
+Data: two years of adjusted daily prices from /prices/daily (one call).
+Facts, computed in src/facts.js with src/indicators.js, each with its date:
+- the last close and its date
+- the return over 1 month, 6 months and 1 year
+- the price against its 20-, 60- and 200-day averages, in %
+- how far it is below its 52-week high and above its 52-week low
+- RSI over 14 days
+Show a one-year line chart of the close with its 20- and 60-day averages, and the facts beside it.
+Add a test for the new facts, run npm test, then npx wrangler deploy. Open BBRI on my desk and tell me the last close, its date and the 1-month return, so I can check them.
+```
+
+## Step 3 · Flow and owners: who is buying, who owns it? (about 9 minutes)
+
+```text
+Add a Flow & owners tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers two questions: who is buying, and who owns it?
+Data: /foreign-flow for the last 30 days, /broker-summary for the last 30 days, /ownership/holders and /ownership/composition.
+Facts, each with its date:
+- foreign net buying over the last 20 trading days, in rupiah, and on how many of those days foreigners bought more than they sold
+- the 5 brokers that bought the most and the 5 that sold the most over 30 days, with their net value
+- every shareholder with 1% or more, with their stake and whether they are local or foreign
+- the foreign share of the company now and three months ago, and the change in percentage points
+Show bars of foreign net buying for each day (green when foreigners bought, red when they sold), a table of the top brokers and a table of the big shareholders.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI and tell me the 20-day foreign net and its date.
+```
+
+## Step 4 · Financials and value: is it earning its price? (about 11 minutes)
+
+```text
+Add a Financials & value tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers: is the business earning its price?
+First pick the company's yardstick from its main business, not its IDX sector label. Read its statement template from /fundamentals/valuation (bank, insurance, financing, securities, property, infrastructure, general) and its industry; if the label is unclear, read /fundamentals/segments. Use:
+- banks, insurers and finance companies: P/B, read with return on equity. Never EV.
+- property developers: discount to net asset value; use P/B when NAV isn't available, and say so.
+- holding companies: sum of the parts, with P/B as the stand-in.
+- coal, metals, oil and gas, chemicals, cement, paper, telecoms, towers, utilities and plantations: EV/EBITDA.
+- consumer, retail, healthcare and industrials: P/E.
+- a company that lost money: EV/Sales.
+Data: /fundamentals/valuation for the company and its peers (the server already gives you up to 10 peers), /fundamentals/snapshot for return on equity, net margin, revenue and profit growth, dividend yield and net debt to equity, and the quarterly income statement for the last 8 quarters.
+Facts: the yardstick and the reason for it; its value now, the peer median and the gap in %; the other figures above, each with its period.
+Show a card "How this company is valued" at the top, a peer table with the yardstick column first, and bars of revenue and net profit by quarter.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI, PTBA and ICBP and tell me the yardstick each one got, its value and the peer median.
+```
+
+## Step 5 · Macro: what outside the company moves it? (about 8 minutes)
+
+```text
+Add a Macro tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers: what outside the company moves it?
+Use driversFor() in src/themes.js to pick the macro series that move this company's business. It also says why.
+Data: /macro/series/{id} for each driver over the last 2 years, and the stock's daily prices.
+Facts, each with its date: each driver's latest value, its change over 6 months, and the correlation of its weekly changes with the stock's weekly returns over one year. Label the correlation as a measure of the past, not a forecast.
+Show one small chart per driver with the stock's price scaled behind it, the reason the driver matters, and its facts.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI and PTBA and tell me which drivers each one got.
+```
+
+## Step 6 · The view: AI writes, from your facts only (about 10 minutes)
+
+```text
+Add a tab called The view to my desk, where AI writes a short view of the company from the desk's facts. Read AGENTS.md first.
+Add a route /api/view/:ticker on the server. It gathers the facts of every tab and sends them to Workers AI (the AI binding is already in wrangler.jsonc; use the model @cf/openai/gpt-oss-120b) with this instruction: "Use only the facts given. Cite each number by its fact key in square brackets. If a fact you need is missing, say so. Not investment advice."
+Ask for exactly this shape:
+Thesis: one sentence.
+Evidence: five lines, one each for price, flow, ownership, value on the company's own yardstick, and macro, each with its number, its fact key and its date.
+What would change my mind: two conditions, each with a number.
+Stance: none, watch, buy on weakness or buy.
+Confidence: low, medium or high.
+On the server, check that every fact key the model cites exists, and mark any that does not. Show the view, with each cited key shown beside its number.
+Add a test for the key check, run npm test, then npx wrangler deploy. Open BBRI, then tell me its stance and two of the numbers it cites, so I can find them on the other tabs.
+```
+
+## Step 7 · Check the AI's work (about 8 minutes)
+
+```text
+Audit my desk, then fix what is wrong. The AI built it fast; now check it.
+1. Read AGENTS.md first.
+2. For BBRI, BBCA, BSDE, ASII, PTBA, TLKM, TPIA, ICBP and GOTO, show me a table: the main business, the yardstick the Financials & value tab picked, and whether that fits the business. A bank on P/E, a coal miner on P/E or a property company on EV/EBITDA is a mistake.
+3. For BBRI, call the Arthara API directly and compare three numbers on my desk with it: the last close, the 20-day foreign net and P/B. Show both values side by side, with their dates.
+4. Mark every mismatch. Fix them, add a test for each fix, run npm test, then npx wrangler deploy.
+5. Tell me anything you could not check.
+```
+
+## Done early
+
+### Add a Signals tab
+
+```text
+Add a Signals tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+Score eight rules, each +1 (supports owning the stock), 0 or -1, and show each rule beside its score so I can check it:
+1. price against its 200-day average: above +1, below -1
+2. the 50-day average against the 200-day: above +1, below -1
+3. RSI 14: 50 to 70 +1, 30 to 50 -1, otherwise 0
+4. MACD 12/26/9 against its signal line: above +1, below -1
+5. return against the IHSG over 3 months: 2 points or more ahead +1, 2 or more behind -1
+6. foreign net buying over 20 trading days: positive +1, negative -1
+7. days the 5 biggest brokers were net buyers in the last 10: 6 or more +1, 4 or fewer -1
+8. the company's own yardstick (from the Financials & value tab) against its peer median: 10% or more cheaper +1, 10% or more dearer -1
+Show the total out of 8, with "mostly supportive" at +3 or more, "mostly against" at -3 or less, and "mixed" between.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI and tell me its score.
+```
+
+
+
+## Catch up to a step
+
+```text
+My desk is behind or broken. Bring my-alpha-desk to step N of the template at https://github.com/greekrode/arthara-desk-starter: if the folder is a git clone, run git fetch --tags and git checkout -f step-N; if not, download https://github.com/greekrode/arthara-desk-starter/archive/refs/tags/step-N.zip and replace the code with it. Keep my name in wrangler.jsonc. Then run npm install, npm test and npx wrangler deploy, and tell me the address.
+```
+
+## Build the whole desk from nothing (homework, about 90 minutes)
 
 Paste all of this into an empty folder's agent session.
 
