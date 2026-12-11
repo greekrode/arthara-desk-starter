@@ -123,7 +123,9 @@ Show the total out of 8, with "mostly supportive" at +3 or more, "mostly against
 Add a test, run npm test, then npx wrangler deploy. Open BBRI and tell me its score.
 ```
 
+### Build the whole desk from nothing
 
+Homework, about 90 minutes: the last prompt in this file.
 
 ## Catch up to a step
 
