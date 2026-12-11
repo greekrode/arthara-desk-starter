@@ -25,7 +25,7 @@ The tab answers one question: is the price going somewhere?
 Data: two years of adjusted daily prices from /prices/daily (one call).
 Facts, computed in src/facts.js with src/indicators.js, each with its date:
 - the last close and its date
-- the return over 1 month, 6 months and 1 year
+- the return over 1 month, 6 months and 1 year (21, 122 and 244 trading days back, so a person can name the start date)
 - the price against its 20-, 60- and 200-day averages, in %
 - how far it is below its 52-week high and above its 52-week low
 - RSI over 14 days
