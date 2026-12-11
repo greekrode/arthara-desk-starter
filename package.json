@@ -2,7 +2,7 @@
   "name": "arthara-desk-starter",
   "version": "1.0.0",
   "private": true,
-  "description": "A five-panel stock desk for IDX tickers on Arthara data, deployed free on Cloudflare Workers.",
+  "description": "A canvas for building a stock desk for IDX companies on Arthara data, one prompt at a time, deployed free on Cloudflare Workers.",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

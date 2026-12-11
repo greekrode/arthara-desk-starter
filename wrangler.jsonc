@@ -13,8 +13,8 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
-  // Workers AI writes the view (free daily allowance). Remove this block if your account cannot use it; the page then
-  // offers the prompt to copy into your own AI agent.
+  // Workers AI, used by the view tab you add in step 6 (free daily allowance). It is bound here so that step needs no
+  // config change. Remove this block if your account cannot use it.
   "ai": { "binding": "AI" },
   // Cache /api answers for as long as their Cache-Control says (10 minutes), so a refresh does not spend your Arthara plan.
   "cache": { "enabled": true },

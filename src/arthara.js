@@ -1,4 +1,4 @@
-// The Arthara data API client and the fetchers behind each tab. Runs on the Worker only: the key never reaches the browser.
+// The Arthara data API client and the fetcher behind each tab. Runs on the Worker only: the key never reaches the browser.
 // Each tab is a section with its own fetcher, so opening one tab spends only that tab's calls.
 
 const BASE = 'https://data.arthara.id/v1';
@@ -164,19 +164,6 @@ export async function fetchCompanies(env, { themes: withThemes = true } = {}) {
 
 // ---------------------------------------------------------------- the sections (one per tab)
 
-export const SNAPSHOT_FIELDS = [
-  'income_statement.revenue_ttm', 'income_statement.ebitda_ttm', 'income_statement.profit_to_parent_ttm', 'cash_flow.free_cash_flow_ttm',
-  'cash_flow.operating_cash_flow_ttm', 'cash_flow.capex_ttm', 'balance_sheet.net_debt',
-  'profitability.gross_margin_pct', 'profitability.ebitda_margin_pct', 'profitability.net_margin_pct', 'profitability.roe_pct',
-  'profitability.roa_pct', 'profitability.roic_pct', 'growth.revenue_yoy_pct', 'growth.net_income_yoy_pct', 'growth.revenue_growth_3y_cagr_pct',
-  'leverage.net_debt_to_ebitda', 'leverage.net_debt_to_equity', 'leverage.interest_coverage', 'liquidity.current_ratio',
-  'dividend.yield_ttm_pct', 'dividend.payout_ttm_pct', 'dividend.years_paid', 'risk.beta',
-  'bank.nim_pct', 'bank.loan_growth_pct', 'bank.casa_ratio_pct', 'bank.cost_of_credit_pct', 'bank.ldr_pct', 'industry.npl_gross_pct', 'industry.car_pct',
-];
-const HISTORY_FIELDS = ['profitability.gross_margin_pct', 'profitability.ebitda_margin_pct', 'profitability.net_margin_pct', 'profitability.roe_pct',
-  'leverage.net_debt_to_equity', 'growth.revenue_yoy_quarter_pct'];
-const PEER_FIELDS = ['profitability.roe_pct', 'dividend.yield_ttm_pct', 'growth.revenue_yoy_pct', 'profitability.net_margin_pct'];
-
 // How many tickers one batched call may carry. Plans differ (Investor 3, Analyst 5, Quant 15, Desk 25); the first
 // batch_too_large answer says the number, and it is remembered.
 let batchMax = 25;
@@ -198,107 +185,21 @@ async function batched(c, path, params, tickers) {
   }
 }
 
-// Five years in one call (Analyst keeps 5 years and pages 5,000 rows; a plan with less history gets what it has). Every tab
-// asks with the same address, so the rows are fetched once and shared.
-const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(1830), adjusted: true, limit: 5000 }, 1);
-const ihsg = (c) => c.all('/indexes/IHSG/prices', { from: back(1830), limit: 5000 }, 1);
-const foreign = (c, ticker) => c.all('/foreign-flow', { ticker, from: back(90), to: back(0), limit: 250 });
-const accumulation = (c, ticker) => optional(c.all('/broker-flow/accumulation', { ticker, from: back(30), to: back(0), limit: 250 }));
+/** The tickers to compare a company with: itself first, then its peers, at most 11 in all. */
 const peerList = (ticker, peers) => [ticker, ...peers.filter((p) => p !== ticker)].slice(0, 11);
-const valuation = (c, ticker) => c.call('/fundamentals/valuation', { ticker }).then((b) => (b.data[0] ? { ...b.data[0], as_of: b.meta?.as_of } : null));
-const snapshot = (c, ticker) => c.call('/fundamentals/snapshot', { ticker, fields: SNAPSHOT_FIELDS.join(',') }).then((b) => b.data);
-const profile = (c, ticker) => c.call(`/companies/${ticker}/profile`).then((b) => b.data);
 
-async function brokers(c, ticker) {
-  const from = back(30), to = back(0);
-  try {
-    const rows = await c.all('/broker-summary', { ticker, granularity: 'period', from, to, limit: 250 });
-    return { basis: 'period', rows: rows.map((r) => ({ broker: r.broker_code, net_value: r.net_value })) };
-  } catch (e) {
-    if (e.code !== 'plan_upgrade_required') throw e;
-    // Below the Analyst plan: the daily rows, summed per broker over the same window.
-    const rows = await c.all('/broker-summary', { ticker, granularity: 'daily', from, to, limit: 250 }, 8);
-    const sum = new Map();
-    for (const r of rows) sum.set(r.broker_code, (sum.get(r.broker_code) || 0) + (r.net_value || 0));
-    return { basis: 'daily, summed', rows: [...sum].map(([broker, net_value]) => ({ broker, net_value })) };
-  }
-}
+// About a year of adjusted daily prices in one call. A tab that asks with the same address as another shares its rows
+// (answers are kept 10 minutes in memory); a different `from` is a different call.
+const prices = (c, ticker) => c.all('/prices/daily', { ticker, from: back(380), adjusted: true, limit: 500 }, 1);
 
-// The IDX sector index of each IDX-IC sector (GET /v1/indexes, type sectoral).
-export const SECTOR_INDEX = { A: 'IDXENERGY', B: 'IDXBASIC', C: 'IDXINDUST', D: 'IDXNONCYC', E: 'IDXCYCLIC', F: 'IDXHEALTH',
-  G: 'IDXFINANCE', H: 'IDXPROPERT', I: 'IDXTECHNO', J: 'IDXINFRA', K: 'IDXTRANS' };
+/** The calls each section makes, roughly: the rate limits charge this much per fresh section. Keep it in step with SECTIONS. */
+export const SECTION_COST = { overview: 1 };
 
-const shiftDay = (d, n) => day(new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000));
-
-/** Every sector's rotation against the IHSG now, and the four weekly snapshots before it (the tails on the map). */
-async function sectorRotation(c) {
-  const now = (await c.call('/signals/rotation', { universe: 'sectors' })).data;
-  const latest = now[0]?.date;
-  if (!latest) return { now, tails: [] };
-  const tails = await Promise.all([28, 21, 14, 7].map((n) => c.call('/signals/rotation', { universe: 'sectors', date: shiftDay(latest, -n) })
-    .then((b) => b.data).catch((e) => { if (e.code === 'not_found') return null; throw e; }))); // a holiday week has no snapshot
-  return { now, tails: tails.filter(Boolean) };
-}
-
-/** The calls each section makes, roughly: the rate limits charge this much per fresh section. */
-export const SECTION_COST = { overview: 4, technicals: 3, sector: 9, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3, signals: 7 };
-
+/**
+ * One fetcher per tab, under the tab's name. It gets the request's client and context ({ ticker, company, peers, drivers, ... })
+ * and returns gather({ name: () => call, ... }): { raw, errors }. The plain company row is already in the context,
+ * so the Overview needs only prices.
+ */
 export const SECTIONS = {
-  overview: (c, { ticker }) => gather({
-    prices: () => prices(c, ticker), valuation: () => valuation(c, ticker), snapshot: () => snapshot(c, ticker), profile: () => profile(c, ticker),
-  }),
-  technicals: (c, { ticker }) => gather({
-    prices: () => prices(c, ticker),
-    beta: () => c.call('/prices/beta', { ticker }).then((b) => b.data),
-    wyckoff: () => optional(c.call('/signals/wyckoff', { ticker }).then((b) => b.data[0] ?? null)),
-  }),
-  sector: (c, { ticker, company }) => gather({
-    prices: () => prices(c, ticker),
-    sector_index: () => c.all(`/indexes/${SECTOR_INDEX[company.sector_code]}/prices`, { from: back(400), limit: 1000 }, 1),
-    ihsg: () => ihsg(c),
-    rotation: () => optional(sectorRotation(c)),
-    stocks: () => optional(c.call('/signals/rotation', { universe: 'stocks', sector_code: company.sector_code }).then((b) => b.data)),
-    strength: () => c.call('/prices/relative-strength', { ticker }).then((b) => b.data),
-  }),
-  flow: (c, { ticker }) => gather({
-    brokers: () => brokers(c, ticker),
-    foreign: () => foreign(c, ticker),
-    accum: () => accumulation(c, ticker),
-    holders: () => c.call('/ownership/holders', { ticker, min_stake_pct: 1 }).then((b) => b.data),
-    composition: () => c.all('/ownership/composition', { ticker, limit: 250 }),
-    insiders: () => c.all('/ownership/insider-transactions', { ticker, limit: 100 }),
-  }),
-  financials: (c, { ticker }) => gather({
-    snapshot: () => snapshot(c, ticker),
-    history: () => c.all('/fundamentals/history', { ticker, fields: HISTORY_FIELDS.join(',') }),
-    statements: () => c.all('/fundamentals/statements', { ticker, statement: 'income_statement', period_type: 'quarter', from: back(1200) }),
-    dividends: () => c.all('/dividends', { ticker, limit: 100 }),
-    metrics: () => c.call('/fundamentals/industry-metrics', { ticker }).then((b) => b.data[0] ?? null),
-  }),
-  valuation: (c, { ticker, peers }) => {
-    const list = peerList(ticker, peers);
-    return gather({
-      valuation: () => valuation(c, ticker),
-      peers: () => batched(c, '/fundamentals/valuation', {}, list),
-      peer_snapshot: () => batched(c, '/fundamentals/snapshot', { fields: PEER_FIELDS.join(',') }, list),
-    });
-  },
-  macro: (c, { ticker, drivers }) => gather({
-    prices: () => prices(c, ticker),
-    ...Object.fromEntries(drivers.map((sid) => [`macro:${sid}`, () => c.all(`/macro/series/${sid}`, { from: back(740), limit: 1000 }, 1)])),
-  }),
-  // The scorecard, alpha and setup history: mostly rows other tabs already fetched (prices, foreign flow, broker
-  // accumulation, peer valuations), plus five years of the IHSG.
-  signals: (c, { ticker, peers }) => gather({
-    prices: () => prices(c, ticker),
-    ihsg: () => ihsg(c),
-    foreign: () => foreign(c, ticker),
-    accum: () => accumulation(c, ticker),
-    peers: () => batched(c, '/fundamentals/valuation', {}, peerList(ticker, peers)),
-  }),
-  company: (c, { ticker }) => gather({
-    profile: () => profile(c, ticker),
-    events: () => c.all('/calendar/events', { ticker, from: back(30), to: ahead(60), limit: 100 }, 1), // the API allows 92 days
-    actions: () => c.all('/corporate-actions', { ticker, from: back(730), limit: 100 }, 1),
-  }),
+  overview: (c, { ticker }) => gather({ prices: () => prices(c, ticker) }),
 };

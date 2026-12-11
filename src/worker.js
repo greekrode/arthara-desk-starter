@@ -1,15 +1,11 @@
-// The desk's Worker. It serves the page (public/) and three kinds of JSON route, and is the only place the Arthara key is used.
+// The desk's Worker. It serves the page (public/) and two kinds of JSON route, and is the only place the Arthara key is used.
 //   GET /api/tickers                      every listed company with its sector, industry and themes (cached a day)
 //   GET /api/desk/BBRI/overview           one tab's facts and chart series (cached 10 minutes); tabs are the keys of SECTIONS
-//   GET /api/view/BBRI                    the written view from Workers AI, built from every tab's facts (cached 10 minutes)
 // Cached answers are served by Cloudflare before this code runs, so only fresh work reaches the rate limits below.
 import { ArtharaError, SECTIONS, SECTION_COST, client, fetchCompanies } from './arthara.js';
-import { BUILDERS, SYSTEM, viewPrompt } from './facts.js';
+import { BUILDERS } from './facts.js';
 import { THEME_DRIVERS, driversFor } from './themes.js';
 
-// A Workers AI model. It reasons before it writes; low effort writes the same shape in about 5 seconds instead of 20,
-// for about 120 of the free 10,000 daily neurons per view.
-const MODEL = '@cf/openai/gpt-oss-120b';
 const TICKER = /^[A-Z0-9]{1,8}$/;
 const TEN_MINUTES = 600;
 const ONE_DAY = 86400;
@@ -35,11 +31,16 @@ function contextFor(url, company, list) {
   const themeName = (url.searchParams.get('tname') || '').slice(0, 60);
   const macro = driversFor({ theme: THEME_DRIVERS[theme] ? theme : null, themeName, industryCode: company.industry_code, industry: company.sub_industry });
   const asked = (url.searchParams.get('peers') || '').split(',').map((p) => p.trim().toUpperCase()).filter((p) => list.byTicker.has(p));
-  // Without a list from the page: the companies in the same sub-industry.
-  // Main-board companies first: they are the larger, more comparable ones.
-  const peers = asked.length ? asked : list.list.filter((c) => c.sub_industry_code === company.sub_industry_code && c.status === 'active' && c.ticker !== company.ticker)
-    .sort((a, b) => (b.board === 'main') - (a.board === 'main') || a.ticker.localeCompare(b.ticker)).map((c) => c.ticker);
-  return { ticker: company.ticker, company, macro, drivers: macro.drivers, peers: peers.slice(0, 10), peerBasis: asked.length ? 'theme' : 'sub-industry' };
+  // Without a list from the page: the companies in the same sub-industry, widening to the same industry when that gives fewer than 3.
+  // Same sub-industry first, then main-board companies: they are the larger, more comparable ones.
+  const others = list.list.filter((c) => c.status === 'active' && c.ticker !== company.ticker);
+  const sub = others.filter((c) => c.sub_industry_code === company.sub_industry_code);
+  const candidates = sub.length >= 3 ? sub : others.filter((c) => c.industry_code === company.industry_code);
+  const near = (c) => c.sub_industry_code === company.sub_industry_code;
+  const found = candidates.sort((a, b) => near(b) - near(a) || (b.board === 'main') - (a.board === 'main') || a.ticker.localeCompare(b.ticker)).map((c) => c.ticker);
+  const peers = asked.length ? asked : found;
+  const peerBasis = asked.length ? 'theme' : sub.length >= 3 ? 'sub-industry' : 'industry';
+  return { ticker: company.ticker, company, macro, drivers: macro.drivers, peers: peers.slice(0, 10), peerBasis };
 }
 
 /** Limits fresh work per visitor and in total, charged in Arthara calls, so a shared address cannot run through your plan. */
@@ -63,46 +64,23 @@ async function handle(request, env) {
     const data = await fetchCompanies(env, { themes: true });
     return json({ count: data.companies.length, themes_available: data.themes_available, themes: data.themes, tickers: data.companies }, 200, ONE_DAY);
   }
-  const m = url.pathname.match(/^\/api\/(?:desk\/([^/]+)\/([a-z]+)|view\/([^/]+))$/);
-  if (!m) return json({ error: 'not_found', message: 'Use /api/tickers, /api/desk/TICKER/SECTION or /api/view/TICKER' }, 404);
-  const ticker = decodeURIComponent(m[1] || m[3]).toUpperCase();
+  const m = url.pathname.match(/^\/api\/desk\/([^/]+)\/([a-z]+)$/);
+  if (!m) return json({ error: 'not_found', message: 'Use /api/tickers or /api/desk/TICKER/SECTION' }, 404);
+  const ticker = decodeURIComponent(m[1]).toUpperCase();
   const name = m[2];
   if (!TICKER.test(ticker)) return json({ error: 'bad_ticker', message: 'A ticker is 1 to 8 letters or digits, such as BBRI.' }, 400);
-  if (name && !SECTIONS[name]) return json({ error: 'bad_section', message: `Sections: ${Object.keys(SECTIONS).join(', ')}` }, 404);
+  if (!SECTIONS[name]) return json({ error: 'bad_section', message: `Sections: ${Object.keys(SECTIONS).join(', ')}` }, 404);
 
   const list = await companies(env);
   const company = list.byTicker.get(ticker);
   if (!company) return json({ error: 'unknown_ticker', message: `${ticker} is not a listed company. Search by name or code.` }, 404, TEN_MINUTES);
   const ctx = contextFor(url, company, list);
 
-  if (name) {
-    const limited = await overLimit(env, request, SECTION_COST[name]);
-    if (limited) return json({ error: 'rate_limited', message: limited }, 429);
-    const s = await section(env, name, ctx);
-    const body = { ticker, section: name, company, peer_basis: ctx.peerBasis, ...s, fetched_at: new Date().toISOString() };
-    return json(body, 200, Object.keys(s.errors).length ? 60 : TEN_MINUTES);
-  }
-
-  // The view reads every tab at once (calls already made for open tabs are reused from memory), then writes.
-  const limited = await overLimit(env, request, 12);
+  const limited = await overLimit(env, request, SECTION_COST[name]);
   if (limited) return json({ error: 'rate_limited', message: limited }, 429);
-  const facts = {};
-  const read = Date.now();
-  for (const s of await Promise.all(Object.keys(SECTIONS).map((n) => section(env, n, ctx)))) Object.assign(facts, s.facts);
-  const readMs = Date.now() - read;
-  delete facts['co.description'];
-  const asOf = facts['px.last_date'] || new Date().toISOString().slice(0, 10);
-  const prompt = viewPrompt(ticker, company, facts, asOf);
-  if (!env.AI) return json({ error: 'no_ai', message: 'Workers AI is not bound. Copy the prompt into your own AI agent instead.', system: SYSTEM, prompt }, 501);
-  const out = await env.AI.run(MODEL, {
-    messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }],
-    reasoning_effort: 'low',
-    max_tokens: 1500,
-    temperature: 0.2,
-  });
-  const view = String(out.response ?? out.choices?.[0]?.message?.content ?? '').trim();
-  const timing = { read_ms: readMs, write_ms: Date.now() - read - readMs, tokens: out.usage ?? null };
-  return json({ ticker, as_of: asOf, model: MODEL, view, timing, system: SYSTEM, prompt }, 200, TEN_MINUTES);
+  const s = await section(env, name, ctx);
+  const body = { ticker, section: name, company, peer_basis: ctx.peerBasis, ...s, fetched_at: new Date().toISOString() };
+  return json(body, 200, Object.keys(s.errors).length ? 60 : TEN_MINUTES);
 }
 
 export default {
