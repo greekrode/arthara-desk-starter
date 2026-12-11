@@ -1,6 +1,8 @@
 // The Arthara data API client and the fetchers behind each tab. Runs on the Worker only: the key never reaches the browser.
 // Each tab is a section with its own fetcher, so opening one tab spends only that tab's calls.
 
+import { needsSegments } from './valuation.js';
+
 const BASE = 'https://data.arthara.id/v1';
 const TEN_MINUTES = 600_000;
 
@@ -209,6 +211,11 @@ const valuation = (c, ticker) => c.call('/fundamentals/valuation', { ticker }).t
 const snapshot = (c, ticker) => c.call('/fundamentals/snapshot', { ticker, fields: SNAPSHOT_FIELDS.join(',') }).then((b) => b.data);
 const profile = (c, ticker) => c.call(`/companies/${ticker}/profile`).then((b) => b.data);
 
+// Business segments, only for a company whose IDX label can hide its real business (industrials: UNTR is mostly mining). One call
+// (cost 2), shared by every tab that picks the valuation method. A company the label settles gets null and no call.
+const segments = (c, ticker, company) => (needsSegments(company)
+  ? optional(c.all('/fundamentals/segments', { ticker, period_type: 'annual', measure: 'revenue', limit: 250 }, 1)) : Promise.resolve(null));
+
 async function brokers(c, ticker) {
   const from = back(30), to = back(0);
   try {
@@ -243,9 +250,13 @@ async function sectorRotation(c) {
 /** The calls each section makes, roughly: the rate limits charge this much per fresh section. */
 export const SECTION_COST = { overview: 4, technicals: 3, sector: 9, flow: 7, financials: 5, valuation: 6, macro: 4, company: 3, signals: 7 };
 
+/** SECTION_COST, plus the segments call (cost 2) in the three tabs that choose the valuation method, for a company that needs it. */
+export const sectionCost = (name, company) => SECTION_COST[name] + (['overview', 'valuation', 'signals'].includes(name) && needsSegments(company) ? 2 : 0);
+
 export const SECTIONS = {
-  overview: (c, { ticker }) => gather({
+  overview: (c, { ticker, company }) => gather({
     prices: () => prices(c, ticker), valuation: () => valuation(c, ticker), snapshot: () => snapshot(c, ticker), profile: () => profile(c, ticker),
+    segments: () => segments(c, ticker, company),
   }),
   technicals: (c, { ticker }) => gather({
     prices: () => prices(c, ticker),
@@ -275,12 +286,13 @@ export const SECTIONS = {
     dividends: () => c.all('/dividends', { ticker, limit: 100 }),
     metrics: () => c.call('/fundamentals/industry-metrics', { ticker }).then((b) => b.data[0] ?? null),
   }),
-  valuation: (c, { ticker, peers }) => {
+  valuation: (c, { ticker, peers, company }) => {
     const list = peerList(ticker, peers);
     return gather({
       valuation: () => valuation(c, ticker),
       peers: () => batched(c, '/fundamentals/valuation', {}, list),
       peer_snapshot: () => batched(c, '/fundamentals/snapshot', { fields: PEER_FIELDS.join(',') }, list),
+      segments: () => segments(c, ticker, company),
     });
   },
   macro: (c, { ticker, drivers }) => gather({
@@ -289,12 +301,13 @@ export const SECTIONS = {
   }),
   // The scorecard, alpha and setup history: mostly rows other tabs already fetched (prices, foreign flow, broker
   // accumulation, peer valuations), plus five years of the IHSG.
-  signals: (c, { ticker, peers }) => gather({
+  signals: (c, { ticker, peers, company }) => gather({
     prices: () => prices(c, ticker),
     ihsg: () => ihsg(c),
     foreign: () => foreign(c, ticker),
     accum: () => accumulation(c, ticker),
     peers: () => batched(c, '/fundamentals/valuation', {}, peerList(ticker, peers)),
+    segments: () => segments(c, ticker, company),
   }),
   company: (c, { ticker }) => gather({
     profile: () => profile(c, ticker),

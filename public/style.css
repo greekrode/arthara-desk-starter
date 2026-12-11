@@ -101,7 +101,7 @@ a { color: var(--accent); }
 @media (max-width: 720px) { .hero { grid-template-columns: 1fr; } .hero-price { text-align: left; } }
 
 /* KPI strip */
-.kpis { display: grid; grid-template-columns: repeat(8, 1fr); margin-bottom: var(--gap); }
+.kpis { display: grid; grid-template-columns: repeat(var(--n, 8), 1fr); margin-bottom: var(--gap); }
 .kpi { padding: 12px var(--pad); border-left: 1px solid var(--rule); }
 .kpi:first-child { border-left: 0; }
 .kpi-label { font-size: 12px; color: var(--ink-subtle); white-space: nowrap; }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HORIZON, buildFinancials, buildFlow, buildMacro, buildOverview, buildSignals, buildTechnicals, buildValuation, viewPrompt } from '../src/facts.js';
+import { HORIZON, buildFinancials, buildFlow, buildMacro, buildOverview, buildSignals, buildTechnicals, buildValuation, viewPrompt, SYSTEM, valueScore, methodRead } from '../src/facts.js';
+import { chooseMethod, miningShare, needsSegments } from '../src/valuation.js';
 import { atr, bollinger, correlation, macd, maxDrawdown, resample, rsi, sma } from '../src/indicators.js';
 import { MACRO_NAMES, THEME_DRIVERS, driversFor } from '../src/themes.js';
 
@@ -228,12 +229,13 @@ test('signals: each scorecard rule scores +1, 0 or -1, and a missing input is le
   assert.equal(score['sig.excess_3m_vs_ihsg_pp'], 1);
   assert.equal(score['sig.foreign_net_20d'], 1);
   assert.equal(score['sig.top5_accum_days_10'], 1);
-  close(facts['sig.pe_vs_peers_pct'], -33.33, 0.01);
-  assert.equal(score['sig.pe_vs_peers_pct'], 1);
+  close(facts['sig.valuation_vs_peers_pct'], -33.33, 0.01);
+  assert.equal(score['sig.valuation_vs_peers_pct'], 1);
+  assert.equal(facts['sig.valuation_multiple'], 'P/E'); // no company given: the default method
   assert.equal(facts['sig.score_of'], 8);
   const plain = buildSignals({ prices: b, ihsg, accum: null, peers: [{ ticker: 'ME', values: { pe: { value: -3 } } }] }, { ticker: 'ME' });
   assert.equal(plain.facts['sig.top5_accum_days_10'], 'needs the Analyst plan');
-  assert.equal(plain.facts['sig.pe_vs_peers_pct'], null);
+  assert.equal(plain.facts['sig.valuation_vs_peers_pct'], null);
   assert.equal(plain.facts['sig.score_of'], 5); // no foreign rows, no accumulation, no P/E
 });
 
@@ -252,4 +254,167 @@ test('signals: the setup history counts each entry into today\'s setup once, and
   for (const c of series.cases) close(c.excess_pp, c.return_pct, 0.02);
   assert.ok(facts['sig.setup_since'] <= facts['sig.date']);
   assert.ok(Number.isFinite(facts['sig.any_day_beat_ihsg_pct']));
+});
+
+// ---------------------------------------------------------------- one valuation method per company
+
+const co = (industry_code, sub_industry_code, extra = {}) => ({ industry_code, sub_industry_code, industry_name: 'x', sector_code: industry_code[0], ...extra });
+const row = (template, values = {}, ticker = 'ME') => ({ ticker, template, values: Object.fromEntries(Object.entries(values).map(([k, x]) => [k, { value: x }])) });
+const methodOf = (company, valuation, segments) => chooseMethod({ company, valuation, segments }).key;
+
+test('method: banks, insurers and finance companies use P/B with ROE, by template or by industry', () => {
+  assert.equal(methodOf(co('G11', 'G111'), row('bank', { pe: 7, pb: 1.3 })), 'pb_roe');
+  assert.equal(methodOf(co('G41', 'G412'), row('insurance', { pe: 9, pb: 1.1 })), 'pb_roe');
+  assert.equal(methodOf(co('G21', 'G211'), row('general', { pe: 9, pb: 1.1, ev_ebitda: 5 })), 'pb_roe'); // a finance company filed on the general template
+  assert.equal(methodOf(co('X99', 'X999'), row('securities', { pe: 9, pb: 1.1 })), 'pb_roe');
+  assert.equal(chooseMethod({ company: co('G11', 'G111'), valuation: row('bank', { pb: 1.3 }) }).multiple, 'pb');
+});
+
+test('method: property uses NAV with P/B as the stand-in, even when the template says general (PWON)', () => {
+  for (const template of ['property', 'general']) {
+    const m = chooseMethod({ company: co('H11', 'H111'), valuation: row(template, { pe: 7, pb: 0.6, ev_ebitda: 3 }) });
+    assert.equal(m.key, 'nav_discount');
+    assert.equal(m.multiple, 'pb');
+    assert.equal(m.standin, true);
+    assert.match(m.note, /no NAV/); // it says P/B is a stand-in
+  }
+});
+
+test('method: a holding company is valued on the parts, with P/B as the stand-in (ASII)', () => {
+  const m = chooseMethod({ company: co('C31', 'C311'), valuation: row('general', { pe: 7.5, pb: 0.94, ev_ebitda: 6.5 }) });
+  assert.equal(m.key, 'holding');
+  assert.equal(m.multiple, 'pb');
+  assert.match(m.note, /sum of the parts/);
+});
+
+test('method: coal, metals, oil and gas, cement, telecoms, towers, utilities, plantations and infrastructure use EV/EBITDA', () => {
+  const v = row('general', { pe: 6, pb: 1.2, ev_ebitda: 4 });
+  for (const [ind, sub] of [['A12', 'A121'], ['A11', 'A111'], ['B14', 'B143'], ['B12', 'B121'], ['J31', 'J312'], ['J32', 'J321'], ['J41', 'J411'], ['D23', 'D232']]) {
+    assert.equal(methodOf(co(ind, sub), v), 'ev_ebitda', `${ind} ${sub}`);
+  }
+  assert.equal(methodOf(co('Z1', 'Z11'), row('infrastructure', { pe: 6, ev_ebitda: 4 })), 'ev_ebitda'); // the template alone is enough
+  assert.equal(methodOf(co('D23', 'D231'), v), 'pe'); // poultry shares the plantations' industry code but is a consumer business
+});
+
+test('method: consumer, retail, healthcare and industrial companies use P/E (ICBP)', () => {
+  const v = row('general', { pe: 10, pb: 1.5, ev_ebitda: 6.3 });
+  for (const [ind, sub] of [['D22', 'D222'], ['E74', 'E741'], ['F21', 'F211'], ['C13', 'C131']]) assert.equal(methodOf(co(ind, sub), v), 'pe', ind);
+});
+
+test('method: an industrial whose segments are mostly mining uses EV/EBITDA, whatever its IDX label says (UNTR)', () => {
+  const seg = (name, value, extra = {}) => ({ period_type: 'annual', measure: 'revenue', axis: 'product', parent_segment_id: null, period_end: '2025-12-31', name, segment_id: name, value, ...extra });
+  const untr = [seg('Mining contracting', 65), seg('Thermal and metallurgical coal mining', 29), seg('Gold and Mineral Mining', 14), seg('Construction machinery', 51), seg('Other', 3), seg('Elimination', -31),
+    seg('Mining contracting', 40, { period_end: '2024-12-31' })];
+  assert.equal(miningShare(untr).share, 67); // 108 of 162: eliminations and the older year are left out
+  const v = row('general', { pe: 12, pb: 1, ev_ebitda: 4.2 });
+  assert.equal(methodOf(co('C14', 'C141'), v, untr), 'ev_ebitda');
+  assert.match(chooseMethod({ company: co('C14', 'C141'), valuation: v, segments: untr }).basis, /67% of its segment revenue/);
+  assert.equal(methodOf(co('C14', 'C141'), v), 'pe'); // no segments read: the label decides
+  assert.equal(methodOf(co('C14', 'C141'), v, [seg('Machinery', 90), seg('Parts', 10)]), 'pe');
+  assert.equal(needsSegments(co('C14', 'C141')), true);
+  assert.equal(needsSegments(co('G11', 'G111')), false); // the label settles a bank: no extra call
+});
+
+test('method: a loss falls back to EV/Sales, a profit-making tech company stays on P/E (GOTO)', () => {
+  const tech = co('I11', 'I111');
+  assert.equal(methodOf(tech, row('general', { pe: 39.5, ev_sales: 0.36, ev_ebitda: 4.9 })), 'pe');
+  assert.equal(chooseMethod({ company: tech, valuation: row('general', { pe: 39.5 }) }).note.includes('very high'), true);
+  const loss = chooseMethod({ company: tech, valuation: { template: 'general', values: { pe: { value: null }, ev_sales: { value: 2.1 } } } });
+  assert.equal(loss.key, 'ev_sales');
+  assert.match(loss.why, /P\/E cannot be read/);
+  assert.equal(methodOf(co('D22', 'D222'), row('general', { pe: -4, ev_sales: 1.2 })), 'ev_sales'); // any P/E company that lost money
+  assert.equal(methodOf(co('A12', 'A121'), row('general', { ev_ebitda: -2, ev_sales: 1.2 })), 'ev_sales'); // negative EBITDA
+  assert.equal(methodOf(co('G11', 'G111'), row('bank', { pe: -3, pb: 0.8 })), 'pb_roe'); // a bank never falls back to EV
+});
+
+test('valuation facts: the method, its multiple against peers, and no enterprise value for a lender', () => {
+  const peer = (ticker, pe, pb, ev_ebitda) => row('bank', { pe, pb, ev_ebitda }, ticker);
+  // An insurer-like row for which the API did return an enterprise value: the desk still shows none.
+  const self = row('insurance', { pe: 10, pb: 1, ev_ebitda: 5, enterprise_value: 90, market_cap: 100 });
+  const { facts, series } = buildValuation({ valuation: self, peers: [self, peer('A', 8, 1.6, 4), peer('B', 12, 1.8, 6), peer('C', 10, 0.5, 6), peer('D', -2, 0.9, 6)] }, 'ME', { company: co('G41', 'G412') });
+  assert.equal(facts['val.method'], 'pb_roe');
+  assert.equal(facts['val.method_multiple'], 'pb');
+  assert.equal(facts['val.method_value'], 1);
+  assert.equal(facts['val.method_peer_median'], 1.25); // 0.5, 0.9, 1.6, 1.8
+  assert.equal(facts['val.method_vs_peers_pct'], -20);
+  assert.equal(facts['val.method_peer_count'], 4);
+  assert.equal(facts['val.roe_implied_pct'], 10); // P/B 1 over P/E 10
+  assert.equal(facts['val.roe_implied_peer_median_pct'], 15); // 20, 15 and 5 (D lost money, so it has no ROE here)
+  assert.equal(facts['val.enterprise_value'], null);
+  assert.equal(facts['val.ev_ebitda'], null);
+  assert.equal(facts['val.not_applicable'].enterprise_value, 'not_for_financials');
+  assert.equal(facts['val.ev_minus_market_cap'], undefined);
+  assert.ok(series.peers.every((p) => p.ev_ebitda === null && p.enterprise_value === null));
+});
+
+test('valuation facts: a coal miner is read on EV/EBITDA against its peers, not on P/E', () => {
+  const peer = (ticker, pe, ev_ebitda) => row('general', { pe, ev_ebitda }, ticker);
+  const self = row('general', { pe: 5, ev_ebitda: 4, ev_sales: 0.7, enterprise_value: 90, market_cap: 100 });
+  const { facts } = buildValuation({ valuation: self, peers: [self, peer('A', 9, 3), peer('B', 9, 5), peer('C', 9, -1)] }, 'ME', { company: co('A12', 'A121') });
+  assert.equal(facts['val.method'], 'ev_ebitda');
+  assert.equal(facts['val.method_peer_median'], 4); // the negative EBITDA is not a price
+  assert.equal(facts['val.method_vs_peers_pct'], 0);
+  assert.equal(facts['val.enterprise_value'], 90); // an ordinary company keeps its EV
+});
+
+test('scorecard valuation line: each method compares its own multiple, and the reading carries the rule', () => {
+  const b = bars(300);
+  const ihsg = b.map((x) => ({ date: x.date, close: 7000 }));
+  const line = (company, peers, ticker = 'ME') => {
+    const { facts, series } = buildSignals({ prices: b, ihsg, peers }, { ticker, company });
+    return { facts, card: series.scorecard.find((x) => x.key === 'sig.valuation_vs_peers_pct') };
+  };
+  // A coal miner dear on P/E but cheap on EV/EBITDA: the EV/EBITDA decides.
+  const coal = line(co('A12', 'A121'), [row('general', { pe: 12, ev_ebitda: 3 }), row('general', { pe: 6, ev_ebitda: 5 }, 'P1'), row('general', { pe: 6, ev_ebitda: 5 }, 'P2')]);
+  assert.equal(coal.card.score, 1);
+  assert.equal(coal.card.value, -40);
+  assert.match(coal.card.name, /^EV\/EBITDA against/);
+  assert.match(coal.card.reading, /Rule: \+1 at 10% or more below/);
+  assert.match(coal.card.reading, /2 peers.*Fewer than 3 peers: weak evidence/); // a median of two is said to be thin
+  // A property developer: P/B stands in for NAV, and the reading says so.
+  const prop = line(co('H11', 'H111'), [row('property', { pe: 4, pb: 0.2 }), row('property', { pe: 4, pb: 0.5 }, 'P1'), row('property', { pe: 4, pb: 0.5 }, 'P2')]);
+  assert.equal(prop.card.score, 1);
+  assert.match(prop.card.reading, /P\/B stands in for it/);
+  assert.equal(prop.facts['sig.valuation_method'], 'nav_discount');
+  // No peer with the multiple: nothing to score, and the score is left out of the total.
+  const none = line(co('A12', 'A121'), [row('general', { pe: 5, ev_ebitda: 3 })]);
+  assert.equal(none.card.score, null);
+});
+
+test('scorecard valuation line for a bank: a discount to peers on P/B is held at 0 when its ROE is lower too', () => {
+  const peers = [row('bank', { pe: 10, pb: 2 }, 'P1'), row('bank', { pe: 10, pb: 2 }, 'P2')]; // ROE 20%
+  const cheapAndLow = methodRead(chooseMethod({ company: co('G11', 'G111'), valuation: row('bank', { pe: 10, pb: 1 }) }), row('bank', { pe: 10, pb: 1 }), peers);
+  const m = chooseMethod({ company: co('G11', 'G111'), valuation: row('bank', { pe: 10, pb: 1 }) });
+  assert.equal(cheapAndLow.vs, -50);
+  assert.equal(cheapAndLow.roe, 10);
+  assert.equal(cheapAndLow.roe_median, 20);
+  const low = valueScore(m, cheapAndLow);
+  assert.equal(low.score, 0); // cheaper because it earns half as much
+  assert.match(low.reading, /may be deserved/);
+  const cheapAndSame = valueScore(m, { ...cheapAndLow, roe: 19, vs: -50 });
+  assert.equal(cheapAndSame.score, 1);
+  const dearAndHigh = valueScore(m, { ...cheapAndLow, roe: 25, vs: 40 });
+  assert.equal(dearAndHigh.score, 0); // dearer because it earns more
+  assert.equal(valueScore(m, { ...cheapAndLow, roe: 20, vs: 40 }).score, -1);
+  assert.equal(valueScore(m, { ...cheapAndLow, vs: 5 }).score, 0); // inside the 10% band
+});
+
+test('overview: the method facts are there even when the valuation call failed, and a bank shows no EV', () => {
+  const failed = buildOverview({ prices: bars(10) }, { company: co('G11', 'G111') });
+  assert.equal(failed.facts['val.method'], 'pb_roe');
+  assert.equal(failed.facts['val.method_value'], null);
+  const ok = buildOverview({ prices: bars(10), valuation: { template: 'bank', values: { pe: { value: 7 }, pb: { value: 1.3 }, enterprise_value: { value: 5 } } } }, { company: co('G11', 'G111') });
+  assert.equal(ok.facts['val.method_value'], 1.3);
+  assert.equal(ok.facts['val.enterprise_value'], null);
+});
+
+test('the view is told which multiple to use, and the system prompt no longer steers every company to EV/EBITDA', () => {
+  const facts = { 'val.method': 'pb_roe', 'val.method_name': 'P/B', 'val.method_label': 'P/B, read with return on equity', 'val.method_why': 'Loans are the business.', 'val.method_note': null, 'val.method_value': 1.3 };
+  const p = viewPrompt('BBRI', { name: 'Bank Rakyat Indonesia', sub_industry: 'Banks' }, facts, '2026-12-11');
+  assert.match(p, /Valuation method for P\/B: P\/B, read with return on equity\. Why: Loans are the business\./);
+  assert.match(p, /\[val\.method_value\] against the peer median \[val\.method_peer_median\]/);
+  assert.match(p, /\[val\.roe_implied_pct\]/);
+  assert.ok(!viewPrompt('X', { name: 'X' }, { 'px.last_close': 1 }, '2026-12-11').includes('Valuation method for'));
+  assert.ok(!SYSTEM.includes('[val.ev_ebitda]'));
+  assert.match(SYSTEM, /never use enterprise value or EV\/EBITDA for a bank/);
 });

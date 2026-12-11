@@ -25,7 +25,7 @@ const tone = (x) => (!isNum(x) || !x ? '' : x > 0 ? 'up' : 'down');
 const shortDate = (d) => (d ? new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'n/a');
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const titleName = (s) => String(s || '').split(' ').map((w) => (['PT', 'TBK', 'DJS', 'BPJS', 'BUMN'].includes(w.replace(/[.,]/g, '')) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
-const NA_REASON = { not_for_financials: 'not used for banks', negative: 'negative', capped: 'capped', not_applicable: 'not applicable' };
+const NA_REASON = { not_for_financials: 'not used for banks, insurers and lenders', negative: 'negative', capped: 'capped', not_applicable: 'not applicable' };
 
 // ---------------------------------------------------------------- state
 let companies = [], themes = [], themesAvailable = false;
@@ -87,16 +87,21 @@ function renderHero(d) {
       ${rangeBar(f['px.low_52w'], f['px.high_52w'], f['px.last_close'], { loLabel: `52w low ${num(f['px.low_52w'])}`, hiLabel: `high ${num(f['px.high_52w'])}` })}` : '<div class="skeleton" style="width:220px;height:34px"></div>'}</div>`;
   const na = f['val.not_applicable'] || {};
   const why = (k) => (na[k] ? NA_REASON[na[k]] || na[k] : '');
+  // The company's own multiple comes first and says which method it is; the others follow. A bank has no enterprise value at all.
+  const MULT = { ev_ebitda: ['EV / EBITDA', times], ev_sales: ['EV / sales', (x) => times(x, 2)], pe: ['P / E', times], pb: ['P / B', (x) => times(x, 2)] };
+  const main = f['val.method_multiple'];
+  const financial = f['val.method'] === 'pb_roe';
+  const tile = (key, note) => [MULT[key][0], MULT[key][1](f['val.' + key]), note ?? why(key)];
   const k = [
     ['Market cap', idr(f['val.market_cap'])],
-    ['Enterprise value', isNum(f['val.enterprise_value']) ? idr(f['val.enterprise_value']) : 'n/a', why('enterprise_value')],
-    ['EV / EBITDA', times(f['val.ev_ebitda']), why('ev_ebitda')],
-    ['P / E', times(f['val.pe'])],
-    ['P / B', times(f['val.pb'], 2)],
+    ...(main ? [[`${MULT[main][0]} · main`, MULT[main][1](f['val.' + main]), f['val.method_short']]] : []),
+    ...(financial ? [] : [['Enterprise value', isNum(f['val.enterprise_value']) ? idr(f['val.enterprise_value']) : 'n/a', why('enterprise_value')]]),
+    ...['ev_ebitda', 'pe', 'pb'].filter((x) => x !== main && !(financial && x === 'ev_ebitda')).slice(0, 2).map((x) => tile(x)),
     ['ROE', pct(f['fin.profitability.roe_pct'], 1, false)],
     ['Dividend yield', pct(f['fin.dividend.yield_ttm_pct'], 1, false)],
     ['Beta', isNum(f['fin.risk.beta']) ? f['fin.risk.beta'].toFixed(2) : 'n/a', 'against the IHSG'],
   ];
+  $('kpis').style.setProperty('--n', k.length);
   $('kpis').innerHTML = k.map(([l, val, note]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-value">${d ? val : '<div class="skeleton"></div>'}</div>${note && d ? `<div class="kpi-note">${esc(note)}</div>` : ''}</div>`).join('');
 }
 
@@ -328,7 +333,9 @@ let peerSort = { key: 'market_cap', dir: -1 };
 function renderValuation(d) {
   const f = d.facts, s = d.series;
   const na = f['val.not_applicable'] || {};
-  const bank = f['val.template'] === 'bank';
+  const main = f['val.method_multiple'];
+  const financial = f['val.method'] === 'pb_roe';
+  const mainFmt = (x) => (main === 'pb' || main === 'ev_sales' ? times(x, 2) : times(x));
   const med = s.medians || {}, rank = f['val.peer_rank_pct'] || {};
   const name = (t) => companies.find((c) => c.ticker === t)?.name || t;
   const multiples = [
@@ -337,22 +344,32 @@ function renderValuation(d) {
     ['P / free cash flow', 'pfcf', times], ['Earnings yield', 'earnings_yield_pct', (x) => pct(x, 1, false)], ['Free cash flow yield', 'fcf_yield_pct', (x) => pct(x, 1, false)],
     ['PEG', 'peg', (x) => times(x, 2)], ['Price / Graham number', 'price_to_graham', (x) => times(x, 2)],
   ];
-  const multRows = multiples.map(([label, k, fm]) => {
+  const ordered = [...multiples.filter((m) => m[1] === main), ...multiples.filter((m) => m[1] !== main)]; // this company's multiple first
+  const multRows = ordered.map(([label, k, fm]) => {
     const val = f['val.' + k];
     const m = med[k];
     const vs = isNum(val) && isNum(m) && m ? (val / m - 1) * 100 : null;
-    return `<tr><td>${label}</td><td class="n">${isNum(val) ? fm(val) : `<span class="muted">${esc(NA_REASON[na[k]] || na[k] || 'n/a')}</span>`}</td><td class="n">${isNum(m) ? fm(m) : '<span class="muted">n/a</span>'}</td><td class="n">${isNum(vs) ? pct(vs, 0) : ''}</td><td style="width:120px">${isNum(rank[k]) ? rangeBar(0, 100, rank[k], { loLabel: 'low', hiLabel: 'high' }) : ''}</td></tr>`;
+    return `<tr class="${k === main ? 'self' : ''}"><td>${label}${k === main ? ' · main' : ''}</td><td class="n">${isNum(val) ? fm(val) : `<span class="muted">${esc(NA_REASON[na[k]] || na[k] || 'n/a')}</span>`}</td><td class="n">${isNum(m) ? fm(m) : '<span class="muted">n/a</span>'}</td><td class="n">${isNum(vs) ? pct(vs, 0) : ''}</td><td style="width:120px">${isNum(rank[k]) ? rangeBar(0, 100, rank[k], { loLabel: 'low', hiLabel: 'high' }) : ''}</td></tr>`;
   }).join('');
+  const roeRows = financial ? [['ROE implied by P/B and P/E', pct(f['val.roe_implied_pct'], 1, false)], ['Peer median ROE', pct(f['val.roe_implied_peer_median_pct'], 1, false)]] : [];
+  const methodCard = f['val.method']
+    ? card('How this company is valued', esc(f['val.method_basis'] || ''),
+      `<p class="prose"><b>${esc(f['val.method_label'])}.</b> ${esc(f['val.method_why'])}</p>`
+      + (f['val.method_note'] ? `<div class="note">${esc(f['val.method_note'])}</div>` : '')
+      + facts([[`${f['val.method_name']} now`, mainFmt(f['val.method_value'])], [`Peer median, ${plural(f['val.method_peer_count'] ?? 0, 'peer')}`, mainFmt(f['val.method_peer_median'])],
+        ['Against the median', pct(f['val.method_vs_peers_pct'], 0)], ...roeRows]), 's12') : '';
   const mc = f['val.market_cap'], ev = f['val.enterprise_value'], gap = f['val.ev_minus_market_cap'];
   const maxBar = Math.max(mc || 0, ev || 0, (mc || 0) + Math.max(gap || 0, 0)) || 1;
   const bar = (label, x, color) => `<div style="display:grid;grid-template-columns:150px 1fr 90px;gap:10px;align-items:center;margin:8px 0"><span class="k" style="color:var(--ink-subtle)">${label}</span><div style="height:14px;border-radius:4px;background:${color};width:${Math.max(1, (Math.abs(x || 0) / maxBar) * 100)}%"></div><span class="v" style="font:600 13px var(--mono);text-align:right">${idr(x)}</span></div>`;
   const bridge = isNum(ev) ? bar('Market cap', mc, v('--data')) + bar(gap >= 0 ? 'Plus net debt and other' : 'Less net cash and other', Math.abs(gap), gap >= 0 ? v('--ember') : v('--teal')) + bar('Enterprise value', ev, v('--accent'))
-    + `<div class="note">Enterprise value is what buying the whole business would cost: the shares plus the debt, less the cash. EV / EBITDA compares that with cash earnings, so companies with different debt compare fairly.</div>`
-    : `<div class="state">Enterprise value is ${esc(NA_REASON[na.enterprise_value] || 'not available')}${bank ? ': deposits and loans are the business, not financing, so P / B and P / E are used instead.' : '.'}</div>${isNum(mc) ? bar('Market cap', mc, v('--data')) : ''}`;
+    + `<div class="note">Enterprise value is what buying the whole business would cost: the shares plus the debt, less the cash.${main === 'ev_ebitda'
+      ? ' EV / EBITDA compares that with cash earnings, so companies with different debt compare fairly.'
+      : ` For this company the main multiple is ${esc(f['val.method_name'] || 'another one')}, not EV / EBITDA.`}</div>`
+    : `<div class="state">Enterprise value is ${esc(NA_REASON[na.enterprise_value] || 'not available')}${financial ? `: loans, deposits and premiums are the business, not financing, so ${esc(f['val.method_label'])} is used instead.` : '.'}</div>${isNum(mc) ? bar('Market cap', mc, v('--data')) : ''}`;
   // Columns no peer has a figure for (EV for banks) are left out.
-  const cols = [['ticker', 'Company'], ['market_cap', 'Market cap'], ['enterprise_value', 'EV'], ['ev_ebitda', 'EV/EBITDA'], ['pe', 'P/E'], ['pb', 'P/B'], ['roe_pct', 'ROE'], ['dividend_yield_pct', 'Yield'], ['revenue_yoy_pct', 'Revenue YoY']]
-    .filter(([k], i) => !i || (s.peers || []).some((r) => isNum(r[k])));
-  const fmtCol = { market_cap: idr, enterprise_value: idr, ev_ebitda: times, pe: times, pb: (x) => times(x, 2), roe_pct: (x) => pct(x, 1, false), dividend_yield_pct: (x) => pct(x, 1, false), revenue_yoy_pct: (x) => pct(x) };
+  const cols = [['ticker', 'Company'], ['market_cap', 'Market cap'], ['enterprise_value', 'EV'], ['ev_ebitda', 'EV/EBITDA'], ['ev_sales', 'EV/Sales'], ['pe', 'P/E'], ['pb', 'P/B'], ['roe_pct', 'ROE'], ['dividend_yield_pct', 'Yield'], ['revenue_yoy_pct', 'Revenue YoY']]
+    .filter(([k], i) => !i || (k === 'ev_sales' ? main === 'ev_sales' : (s.peers || []).some((r) => isNum(r[k])))); // EV/Sales only when it is the main multiple
+  const fmtCol = { market_cap: idr, enterprise_value: idr, ev_ebitda: times, ev_sales: (x) => times(x, 2), pe: times, pb: (x) => times(x, 2), roe_pct: (x) => pct(x, 1, false), dividend_yield_pct: (x) => pct(x, 1, false), revenue_yoy_pct: (x) => pct(x) };
   const peers = [...(s.peers || [])].sort((a, b) => {
     const x = a[peerSort.key], y = b[peerSort.key];
     if (peerSort.key === 'ticker') return peerSort.dir * x.localeCompare(y);
@@ -360,14 +377,16 @@ function renderValuation(d) {
   });
   const peerRows = peers.map((r) => `<tr class="${r.ticker === current ? 'self' : ''}"><td><b style="font-family:var(--mono)">${esc(r.ticker)}</b> <span class="muted">${esc(name(r.ticker)).slice(0, 34)}</span></td>${cols.slice(1).map(([k]) => `<td class="n ${k === 'revenue_yoy_pct' ? tone(r[k]) : ''}">${isNum(r[k]) ? fmtCol[k](r[k]) : '<span class="muted">n/a</span>'}</td>`).join('')}</tr>`).join('');
   const medRow = `<tr class="median"><td>Peer median</td>${cols.slice(1).map(([k]) => `<td class="n">${isNum(med[k]) ? fmtCol[k](med[k]) : ''}</td>`).join('')}</tr>`;
-  const xKey = bank || !peers.some((p) => isNum(p.ev_ebitda)) ? 'pb' : 'ev_ebitda';
+  const XNAME = { pb: 'P/B', ev_ebitda: 'EV/EBITDA', pe: 'P/E', ev_sales: 'EV/Sales' };
+  const xKey = main && peers.some((p) => isNum(p[main])) ? main : 'pb'; // the company's own multiple against return on equity
   const pts = peers.filter((p) => isNum(p[xKey]) && isNum(p.roe_pct) && p[xKey] > 0 && p[xKey] < 60 && Math.abs(p.roe_pct) < 80).map((p) => ({ x: p[xKey], y: p.roe_pct, label: p.ticker, highlight: p.ticker === current }));
   const basis = d.peer_basis === 'theme' ? `theme: ${esc(bySlug.get(company.theme)?.name || company.theme)}` : `sub-industry: ${esc(company.sub_industry || '')}`;
   $('panel').innerHTML = `<div class="grid">
+    ${methodCard}
     ${card('From market cap to enterprise value', `priced ${shortDate(f['val.as_of'] || d.fetched_at.slice(0, 10))} · report ${esc(f['val.period'] || '')}`, failed(d, 'valuation') + bridge, 's5')}
     ${card('Multiples against peers', `${f['val.peer_count'] ?? 0} peers by ${basis}`, `<div class="table-scroll"><table><thead><tr><th>Multiple</th><th class="n">${esc(current)}</th><th class="n">Peer median</th><th class="n">vs median</th><th>Rank among peers</th></tr></thead><tbody>${multRows}</tbody></table></div>`, 's7')}
-    ${card('Peers', `${basis} · click a column to sort`, failed(d, 'peers', 'peer_snapshot') + `<div class="table-scroll"><table id="peertable"><thead><tr>${cols.map(([k, l], i) => `<th class="sortable ${i ? 'n' : ''}" data-k="${k}">${l}${peerSort.key === k ? (peerSort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead><tbody>${peerRows}${medRow}</tbody></table></div>`, 's8')}
-    ${card(`${xKey === 'pb' ? 'P / B' : 'EV / EBITDA'} against return on equity`, 'cheaper to the left, more profitable higher', scatter(pts, { w: 420, h: 320, xLabel: xKey === 'pb' ? 'P/B' : 'EV/EBITDA', yLabel: 'ROE %', fmtX: (x) => x.toFixed(1) + '×', fmtY: (x) => x.toFixed(0) + '%' }), 's4')}
+    ${card('Peers', `${basis} · click a column to sort`, failed(d, 'peers', 'peer_snapshot', 'segments') + `<div class="table-scroll"><table id="peertable"><thead><tr>${cols.map(([k, l], i) => `<th class="sortable ${i ? 'n' : ''}" data-k="${k}">${l}${k === main ? ' · main' : ''}${peerSort.key === k ? (peerSort.dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead><tbody>${peerRows}${medRow}</tbody></table></div>`, 's8')}
+    ${card(`${XNAME[xKey]} against return on equity`, 'cheaper to the left, more profitable higher', scatter(pts, { w: 420, h: 320, xLabel: XNAME[xKey], yLabel: 'ROE %', fmtX: (x) => x.toFixed(1) + '×', fmtY: (x) => x.toFixed(0) + '%' }), 's4')}
   </div>`;
   $('peertable').querySelector('thead').onclick = (e) => {
     const k = e.target.closest('th')?.dataset.k;

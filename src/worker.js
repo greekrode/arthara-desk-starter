@@ -3,7 +3,7 @@
 //   GET /api/desk/BBRI/overview           one tab's facts and chart series (cached 10 minutes); tabs are the keys of SECTIONS
 //   GET /api/view/BBRI                    the written view from Workers AI, built from every tab's facts (cached 10 minutes)
 // Cached answers are served by Cloudflare before this code runs, so only fresh work reaches the rate limits below.
-import { ArtharaError, SECTIONS, SECTION_COST, client, fetchCompanies } from './arthara.js';
+import { ArtharaError, SECTIONS, client, fetchCompanies, sectionCost } from './arthara.js';
 import { BUILDERS, SYSTEM, viewPrompt } from './facts.js';
 import { THEME_DRIVERS, driversFor } from './themes.js';
 
@@ -35,11 +35,14 @@ function contextFor(url, company, list) {
   const themeName = (url.searchParams.get('tname') || '').slice(0, 60);
   const macro = driversFor({ theme: THEME_DRIVERS[theme] ? theme : null, themeName, industryCode: company.industry_code, industry: company.sub_industry });
   const asked = (url.searchParams.get('peers') || '').split(',').map((p) => p.trim().toUpperCase()).filter((p) => list.byTicker.has(p));
-  // Without a list from the page: the companies in the same sub-industry.
-  // Main-board companies first: they are the larger, more comparable ones.
-  const peers = asked.length ? asked : list.list.filter((c) => c.sub_industry_code === company.sub_industry_code && c.status === 'active' && c.ticker !== company.ticker)
+  // Without a list from the page: the companies in the same sub-industry, or the whole industry when the sub-industry has
+  // fewer than 3 (TLKM is alone in its sub-industry). Main-board companies first: they are the larger, more comparable ones.
+  const same = (key) => list.list.filter((c) => c[key] === company[key] && c.status === 'active' && c.ticker !== company.ticker)
     .sort((a, b) => (b.board === 'main') - (a.board === 'main') || a.ticker.localeCompare(b.ticker)).map((c) => c.ticker);
-  return { ticker: company.ticker, company, macro, drivers: macro.drivers, peers: peers.slice(0, 10), peerBasis: asked.length ? 'theme' : 'sub-industry' };
+  const bySub = asked.length ? [] : same('sub_industry_code');
+  const wide = !asked.length && bySub.length < 3;
+  const peers = asked.length ? asked : wide ? same('industry_code') : bySub;
+  return { ticker: company.ticker, company, macro, drivers: macro.drivers, peers: peers.slice(0, 10), peerBasis: asked.length ? 'theme' : wide ? 'industry' : 'sub-industry' };
 }
 
 /** Limits fresh work per visitor and in total, charged in Arthara calls, so a shared address cannot run through your plan. */
@@ -76,7 +79,7 @@ async function handle(request, env) {
   const ctx = contextFor(url, company, list);
 
   if (name) {
-    const limited = await overLimit(env, request, SECTION_COST[name]);
+    const limited = await overLimit(env, request, sectionCost(name, company));
     if (limited) return json({ error: 'rate_limited', message: limited }, 429);
     const s = await section(env, name, ctx);
     const body = { ticker, section: name, company, peer_basis: ctx.peerBasis, ...s, fetched_at: new Date().toISOString() };

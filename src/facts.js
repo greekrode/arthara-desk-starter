@@ -2,6 +2,7 @@
 // Every number the page shows and every number the model may cite is computed here, never by the model.
 import { atr, bollinger, correlation, macd, maxDrawdown, resample, rsi, sma, volatility } from './indicators.js';
 import { MACRO_NAMES } from './themes.js';
+import { chooseMethod } from './valuation.js';
 
 const round = (v, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 const change = (a, b) => (a === null || a === undefined || !b ? null : round(100 * (a / b - 1)));
@@ -50,8 +51,20 @@ function priceFacts(prices) {
 const VAL_KEYS = ['market_cap', 'enterprise_value', 'ev_ebitda', 'ev_ebit', 'ev_sales', 'pe', 'pb', 'ps', 'pcf', 'pfcf', 'peg',
   'earnings_yield_pct', 'fcf_yield_pct', 'graham_number', 'price_to_graham'];
 
-function valuationFacts(v) {
+// The company's valuation method and, for a bank, no enterprise value at all: it is never shown, never read.
+const NO_EV = ['enterprise_value', 'ev_ebitda', 'ev_ebit', 'ev_sales'];
+
+function methodFacts(m, v) {
+  const x = v?.values?.[m.multiple]?.value;
+  return {
+    'val.method': m.key, 'val.method_label': m.label, 'val.method_short': m.short, 'val.method_multiple': m.multiple, 'val.method_name': m.name,
+    'val.method_value': Number.isFinite(x) ? round(x, 4) : null, 'val.method_why': m.why, 'val.method_basis': m.basis, 'val.method_note': m.note,
+  };
+}
+
+function valuationFacts(v, method) {
   const f = {};
+  if (method) Object.assign(f, methodFacts(method, v));
   if (!v) return f;
   f['val.template'] = v.template;
   f['val.as_of'] = v.as_of ?? null;
@@ -63,8 +76,9 @@ function valuationFacts(v) {
     f['val.' + k] = x.value === null ? null : round(x.value, 4);
     if (x.value === null && x.display) why[k] = x.display.reason || x.display.kind;
   }
+  if (method?.key === 'pb_roe') for (const k of NO_EV) { f['val.' + k] = null; why[k] = 'not_for_financials'; }
   if (Object.keys(why).length) f['val.not_applicable'] = why; // e.g. EV for a bank: not_for_financials
-  if (f['val.enterprise_value'] !== null && f['val.market_cap']) f['val.ev_minus_market_cap'] = f['val.enterprise_value'] - f['val.market_cap'];
+  if (f['val.enterprise_value'] != null && f['val.market_cap']) f['val.ev_minus_market_cap'] = f['val.enterprise_value'] - f['val.market_cap'];
   return f;
 }
 
@@ -79,9 +93,10 @@ function snapshotFacts(rows) {
 
 // ---------------------------------------------------------------- Overview
 
-export function buildOverview(raw) {
+export function buildOverview(raw, ctx = {}) {
   const { f, bars, closes } = priceFacts(raw.prices || []);
-  Object.assign(f, valuationFacts(raw.valuation), snapshotFacts(raw.snapshot));
+  const method = chooseMethod({ company: ctx.company, valuation: raw.valuation, segments: raw.segments });
+  Object.assign(f, valuationFacts(raw.valuation, method), snapshotFacts(raw.snapshot));
   const p = raw.profile;
   if (p) {
     f['co.listing_date'] = p.listing_date;
@@ -310,15 +325,63 @@ export function buildFinancials(raw) {
 
 // ---------------------------------------------------------------- Valuation and peers
 
-const PEER_COLUMNS = ['market_cap', 'enterprise_value', 'ev_ebitda', 'pe', 'pb'];
+const PEER_COLUMNS = ['market_cap', 'enterprise_value', 'ev_ebitda', 'ev_sales', 'pe', 'pb'];
 
-export function buildValuation(raw, ticker) {
-  const f = valuationFacts(raw.valuation);
+const positive = (x) => (Number.isFinite(x) && x > 0 ? x : null);
+/** Return on equity implied by a valuation row: P/B divided by P/E is earnings over book value. */
+const impliedRoe = (r) => {
+  const pb = positive(r?.values?.pb?.value), pe = positive(r?.values?.pe?.value);
+  return pb && pe ? round((100 * pb) / pe, 1) : null;
+};
+
+/**
+ * The company's main multiple against the median of its peers' same multiple. A loss or a negative book value is not a
+ * price, so only positive multiples count, for the company and for the peers. A bank also gets its ROE (implied by P/B and P/E).
+ * `self` and each peer are rows of /fundamentals/valuation; `peers` leaves the company out.
+ */
+export function methodRead(method, self, peers) {
+  const own = positive(self?.values?.[method.multiple]?.value);
+  const vals = peers.map((p) => positive(p?.values?.[method.multiple]?.value)).filter((x) => x !== null);
+  const med = vals.length ? round(median(vals), 4) : null;
+  const out = { own: own === null ? null : round(own, 4), median: med, peers: vals.length, vs: own && med ? change(own, med) : null, roe: null, roe_median: null };
+  if (method.key === 'pb_roe') {
+    out.roe = impliedRoe(self);
+    out.roe_median = round(median(peers.map(impliedRoe)), 1);
+  }
+  return out;
+}
+
+export const CHEAP_PCT = -10, DEAR_PCT = 10, ROE_GAP_PTS = 2;
+
+/** The scorecard's valuation line: +1 cheaper than peers, -1 dearer, 0 alike, null nothing to compare. The reading carries the rule. */
+export function valueScore(method, r) {
+  const note = method.note ? ` ${method.note}` : '';
+  if (r.own === null) return { score: null, reading: `${method.name} is not positive or not available, so there is nothing to compare.${note}` };
+  if (r.median === null) return { score: null, reading: `no peer has a positive ${method.name} to compare with.${note}` };
+  const bank = method.key === 'pb_roe';
+  let score = r.vs <= CHEAP_PCT ? 1 : r.vs >= DEAR_PCT ? -1 : 0;
+  let says = score === 1 ? 'cheaper than its peers' : score === -1 ? 'dearer than its peers' : 'priced like its peers';
+  if (bank && r.roe !== null && r.roe_median !== null) {
+    const gap = r.roe - r.roe_median;
+    if (score === 1 && gap < -ROE_GAP_PTS) { score = 0; says = 'cheaper than its peers, but it earns less on its equity, so the discount may be deserved'; }
+    if (score === -1 && gap > ROE_GAP_PTS) { score = 0; says = 'dearer than its peers, but it earns more on its equity, so the premium may be deserved'; }
+  }
+  const roe = bank && r.roe !== null ? `; ROE implied by P/B and P/E ${r.roe}% against a peer median of ${r.roe_median}%` : '';
+  return {
+    score,
+    reading: `${says}: ${method.name} ${r.own.toFixed(2)}× against a peer median of ${r.median.toFixed(2)}× (${r.peers === 1 ? '1 peer' : r.peers + ' peers'}, ${Math.abs(r.vs)}% ${r.vs < 0 ? 'below' : 'above'})${roe}. `
+      + `Rule: +1 at 10% or more below the peer median, -1 at 10% or more above${bank ? ', held at 0 when its ROE is more than 2 points the other way' : ''}.${r.peers < 3 ? ' Fewer than 3 peers: weak evidence.' : ''}${note}`,
+  };
+}
+
+export function buildValuation(raw, ticker, ctx = {}) {
+  const method = chooseMethod({ company: ctx.company, valuation: raw.valuation, segments: raw.segments });
+  const f = valuationFacts(raw.valuation, method);
   const snap = {};
   for (const r of raw.peer_snapshot || []) (snap[r.ticker] ||= {})[r.field] = r.value;
   const rows = (raw.peers || []).map((p) => {
     const row = { ticker: p.ticker, template: p.template };
-    for (const k of PEER_COLUMNS) row[k] = p.values?.[k]?.value ?? null;
+    for (const k of PEER_COLUMNS) row[k] = method.key === 'pb_roe' && NO_EV.includes(k) ? null : p.values?.[k]?.value ?? null;
     const s = snap[p.ticker] || {};
     row.roe_pct = s['profitability.roe_pct'] ?? null;
     row.dividend_yield_pct = s['dividend.yield_ttm_pct'] ?? null;
@@ -338,9 +401,18 @@ export function buildValuation(raw, ticker) {
       const vals = others.map((r) => r[k]).filter((v) => v !== null);
       return [k, vals.length ? round((100 * vals.filter((v) => v < self[k]).length) / vals.length, 0) : null];
     }));
-    for (const k of ['ev_ebitda', 'pe', 'pb']) {
+    for (const k of ['ev_ebitda', 'ev_sales', 'pe', 'pb']) {
       if (self[k] !== null && medians[k]) f[`val.${k}_vs_peers_pct`] = change(self[k], medians[k]);
     }
+  }
+  // The one multiple that matters for this company, against the same multiple of its peers.
+  const read = methodRead(method, raw.valuation, (raw.peers || []).filter((p) => p.ticker !== ticker));
+  f['val.method_peer_median'] = read.median;
+  f['val.method_peer_count'] = read.peers;
+  f['val.method_vs_peers_pct'] = read.vs;
+  if (method.key === 'pb_roe') {
+    f['val.roe_implied_pct'] = read.roe;
+    f['val.roe_implied_peer_median_pct'] = read.roe_median;
   }
   return { facts: f, series: { peers: rows, medians } };
 }
@@ -489,13 +561,14 @@ export function buildSignals(raw, ctx = {}) {
     add('top5_accum_days_10', 'Flow', 'Days the five biggest brokers bought, of the last 10', days, days >= 6 ? 1 : days <= 4 ? -1 : 0,
       days >= 6 ? 'the big brokers have mostly been buying' : days <= 4 ? 'the big brokers have mostly been selling' : 'the big brokers are split');
   }
-  const pe = (x) => x?.values?.pe?.value ?? null;
+  // The valuation line uses the company's own method (a bank on P/B with ROE, a coal miner on EV/EBITDA, ...), never one multiple for all.
   const self = (raw.peers || []).find((p) => p.ticker === ctx.ticker);
-  const peerPe = median((raw.peers || []).filter((p) => p.ticker !== ctx.ticker).map(pe).filter((v) => v !== null && v > 0));
-  const ownPe = pe(self);
-  const vsPeers = ownPe > 0 && peerPe ? change(ownPe, peerPe) : null;
-  add('pe_vs_peers_pct', 'Value', 'P/E against the median of its peers', vsPeers, vsPeers === null ? null : vsPeers <= -10 ? 1 : vsPeers >= 10 ? -1 : 0,
-    vsPeers === null ? 'no P/E to compare (a loss, or no peers)' : vsPeers <= -10 ? 'cheaper than its peers' : vsPeers >= 10 ? 'dearer than its peers' : 'priced like its peers');
+  const method = chooseMethod({ company: ctx.company, valuation: self, segments: raw.segments });
+  const read = methodRead(method, self, (raw.peers || []).filter((p) => p.ticker !== ctx.ticker));
+  const value = valueScore(method, read);
+  add('valuation_vs_peers_pct', 'Value', `${method.short} against the median of its peers`, read.vs, value.score, value.reading);
+  f['sig.valuation_method'] = method.key;
+  f['sig.valuation_multiple'] = method.name;
   const scored = card.filter((x) => x.score !== null);
   f['sig.score'] = sum(scored.map((x) => x.score));
   f['sig.score_of'] = scored.length;
@@ -568,12 +641,12 @@ export function buildSignals(raw, ctx = {}) {
 }
 
 export const BUILDERS = {
-  overview: (raw) => buildOverview(raw),
+  overview: (raw, ctx) => buildOverview(raw, ctx),
   technicals: (raw) => buildTechnicals(raw),
   sector: (raw, ctx) => buildSector(raw, ctx),
   flow: (raw) => buildFlow(raw),
   financials: (raw) => buildFinancials(raw),
-  valuation: (raw, ctx) => buildValuation(raw, ctx.ticker),
+  valuation: (raw, ctx) => buildValuation(raw, ctx.ticker, ctx),
   macro: (raw, ctx) => buildMacro(raw, ctx.macro),
   company: (raw) => buildCompany(raw),
   signals: (raw, ctx) => buildSignals(raw, ctx),
@@ -582,17 +655,29 @@ export const BUILDERS = {
 // ---------------------------------------------------------------- The view
 
 export const SYSTEM = 'You are an equity analyst\'s desk for Indonesian stocks. Use only the facts given. Cite each number by its fact key in square '
-  + 'brackets, for example [val.ev_ebitda]. If a fact you need is missing, say so. Money is in IDR. Be sceptical: choose buy only when at least '
+  + 'brackets, for example [px.last_close]. If a fact you need is missing, say so. Money is in IDR. Be sceptical: choose buy only when at least '
   + 'five of the eight areas point the same way, and say high confidence only when seven or more do. A setup history with fewer than 10 past '
-  + 'cases is weak evidence: say so if you use it. This is not investment advice.';
+  + 'cases is weak evidence: say so if you use it. Judge valuation with the one multiple the facts name in val.method (not with every multiple), '
+  + 'against its peers; never use enterprise value or EV/EBITDA for a bank, insurer or finance company. This is not investment advice.';
+
+/** The valuation instruction for this company: its method, why, and which facts carry the multiple and the peer median. */
+function valuationLine(facts) {
+  if (!facts['val.method']) return '';
+  const note = facts['val.method_note'] ? ` ${facts['val.method_note']} Say so in the view.` : '';
+  const roe = facts['val.method'] === 'pb_roe' ? ' Read it with return on equity [val.roe_implied_pct] against its peers [val.roe_implied_peer_median_pct].' : '';
+  return `\n\nValuation method for ${facts['val.method_name']}: ${facts['val.method_label']}. Why: ${facts['val.method_why']}${note} `
+    + `For the valuation line use this multiple only: [val.method_value] against the peer median [val.method_peer_median] (difference [val.method_vs_peers_pct]).${roe} `
+    + 'Other multiples are context at most.';
+}
 
 export function viewPrompt(ticker, company, facts, asOf) {
   return 'Write the view in exactly this shape, plain text, no markdown:\n'
     + 'Thesis: <one sentence>\n'
     + 'Evidence:\n- <area>: <one number> [<its fact key>] (<its date>), <what it means in a few words>\n'
-    + '- <eight lines in all, one from each area: price and technicals, strength against the sector, flow and ownership, financials, valuation against peers, macro, the company, and the signals with their setup history>\n'
+    + '- <eight lines in all, one from each area: price and technicals, strength against the sector, flow and ownership, financials, valuation against peers (the company\'s own valuation method, see below), macro, the company, and the signals with their setup history>\n'
     + 'What would change my mind:\n- <a condition with a number>\n- <a condition with a number>\n'
     + 'Stance: <none | watch | buy on weakness | buy>\nConfidence: <low | medium | high>\n'
     + `Not investment advice. Data as of ${asOf}.\n\n`
-    + `Company: ${ticker}, ${company.name} (${company.sub_industry || company.industry}). Data as of ${asOf}.\n\nFacts:\n${JSON.stringify(facts)}`;
+    + `Company: ${ticker}, ${company.name} (${company.sub_industry || company.industry}). Data as of ${asOf}.`
+    + `${valuationLine(facts)}\n\nFacts:\n${JSON.stringify(facts)}`;
 }

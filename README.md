@@ -11,10 +11,10 @@ Search any of the 900-plus listed companies by code, name or theme, or browse th
 | Sector | relative strength lines (stock against its sector, sector against the IHSG), a rotation map of the 11 sectors with 4-week tails, where the stock sits among its sector's stocks, returns against the IHSG and the sector index |
 | Flow & ownership | brokers, foreign flow, holders, foreign share, insider trades |
 | Financials | quarterly revenue and profit, margins, cash flow and balance sheet (or bank health), dividends, industry figures |
-| Valuation | market cap to enterprise value, EV/EBITDA and every other multiple against peers, a sortable peer table, a value-against-return scatter |
+| Valuation | the company's own valuation method and why (P/B with ROE for a bank, NAV or P/B for property, EV/EBITDA for a coal miner, P/E for a consumer company), market cap to enterprise value, every other multiple against peers, a sortable peer table, a value-against-return scatter |
 | Macro | the outside series that move the company's theme or industry, and how closely the stock moved with each |
 | Company | business description, boards, subsidiaries, IPO, index lists, calendar |
-| Signals | a scorecard of 8 signals scored by fixed rules (trend, momentum, strength against the IHSG, foreign and big-broker flow, P/E against peers), the stock's alpha and beta against the IHSG over a year, and every past time in 5 years it entered today's technical setup, with how it did against the IHSG 20 trading days later |
+| Signals | a scorecard of 8 signals scored by fixed rules (trend, momentum, strength against the IHSG, foreign and big-broker flow, the company's own valuation multiple against its peers), the stock's alpha and beta against the IHSG over a year, and every past time in 5 years it entered today's technical setup, with how it did against the IHSG 20 trading days later |
 | The view | an AI model writes a short view from every tab's facts only, each number cited by its key |
 
 Not investment advice.

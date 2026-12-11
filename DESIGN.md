@@ -25,7 +25,7 @@ The desk uses the look of Arthara's own app: a cool grey ground, white cards wit
 | Top bar (sticky) | brand left; search box (code, name or theme) and All tickers right |
 | Recent | recent tickers as chips |
 | Hero | code and board, company name, industry, sector, themes (accent chips), main index lists; price, today's change, close date, 52-week range bar |
-| Key figures | market cap, enterprise value, EV/EBITDA, P/E, P/B, ROE, dividend yield, beta; a figure that does not apply says why (EV for a bank) |
+| Key figures | market cap, the company's own valuation multiple first and marked main, then enterprise value (never for a bank) and two other multiples, ROE, dividend yield, beta; a figure that does not apply says why |
 | Tabs (sticky) | Overview · Technicals · Sector · Flow & ownership · Financials · Valuation · Macro · Company · Signals · The view; one panel at a time, loaded when opened |
 | Panel | cards on a 12-column grid: a wide chart card (8) beside a facts card (4), then pairs (6 and 6, or 7 and 5) |
 
