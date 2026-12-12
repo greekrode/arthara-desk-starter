@@ -1,0 +1,7 @@
+Add a Macro tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers: what outside the company moves it?
+Use driversFor() in src/themes.js to pick the macro series that move this company's business. It also says why.
+Data: /macro/series/{id} for each driver over the last 2 years, and the stock's daily prices.
+Facts, each with its date: each driver's latest value, its change over 6 months, and the correlation of its weekly changes with the stock's weekly returns over one year. Label the correlation as a measure of the past, not a forecast.
+Show one small chart per driver with the stock's price scaled behind it, the reason the driver matters, and its facts.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI and PTBA and tell me which drivers each one got.

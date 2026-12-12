@@ -25,6 +25,10 @@ Each step is a prompt you paste into your coding agent. All of them are in [`PRO
 
 Done early? Add a Signals tab (also in `PROMPTS.md`).
 
+## Class kit
+
+[`class-kit/`](class-kit/) has the class handout ([`Arthara_Class_Handout.pdf`](class-kit/Arthara_Class_Handout.pdf)) and every prompt as a text file in [`class-kit/prompts/`](class-kit/prompts/), numbered in class order. Copy from those files, not from the PDF.
+
 ## What you need
 
 - An Arthara API key (Analyst plan gives every endpoint the steps use): [arthara.id/api](https://arthara.id/api).

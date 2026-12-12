@@ -1,0 +1,13 @@
+Add a Financials & value tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers: is the business earning its price?
+First pick the company's yardstick from its main business, not its IDX sector label. Read its statement template from /fundamentals/valuation (bank, insurance, financing, securities, property, infrastructure, general) and its industry; if the label is unclear, read /fundamentals/segments. Use:
+- banks, insurers and finance companies: P/B, read with return on equity. Never EV.
+- property developers: discount to net asset value; use P/B when NAV isn't available, and say so.
+- holding companies: sum of the parts, with P/B as the stand-in.
+- coal, metals, oil and gas, chemicals, cement, paper, telecoms, towers, utilities and plantations: EV/EBITDA.
+- consumer, retail, healthcare and industrials: P/E.
+- a company that lost money: EV/Sales.
+Data: /fundamentals/valuation for the company and its peers (the server already gives you up to 10 peers), /fundamentals/snapshot for return on equity, net margin, revenue and profit growth, dividend yield and net debt to equity, and the quarterly income statement for the last 8 quarters.
+Facts: the yardstick and the reason for it; its value now, the peer median and the gap in %; the other figures above, each with its period.
+Show a card "How this company is valued" at the top, a peer table with the yardstick column first, and bars of revenue and net profit by quarter.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI, PTBA and ICBP and tell me the yardstick each one got, its value and the peer median.

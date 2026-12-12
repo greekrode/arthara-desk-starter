@@ -1,0 +1,11 @@
+Add a Price tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers one question: is the price going somewhere?
+Data: two years of adjusted daily prices from /prices/daily (one call).
+Facts, computed in src/facts.js with src/indicators.js, each with its date:
+- the last close and its date
+- the return over 1 month, 6 months and 1 year (21, 122 and 244 trading days back, so a person can name the start date)
+- the price against its 20-, 60- and 200-day averages, in %
+- how far it is below its 52-week high and above its 52-week low
+- RSI over 14 days
+Show a one-year line chart of the close with its 20- and 60-day averages, and the facts beside it.
+Add a test for the new facts, run npm test, then npx wrangler deploy. Open BBRI on my desk and tell me the last close, its date and the 1-month return, so I can check them.

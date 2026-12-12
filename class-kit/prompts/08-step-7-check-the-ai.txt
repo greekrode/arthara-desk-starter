@@ -1,0 +1,6 @@
+Audit my desk, then fix what is wrong. The AI built it fast; now check it.
+1. Read AGENTS.md first.
+2. For BBRI, BBCA, BSDE, ASII, PTBA, TLKM, TPIA, ICBP and GOTO, show me a table: the main business, the yardstick the Financials & value tab picked, and whether that fits the business. A bank on P/E, a coal miner on P/E or a property company on EV/EBITDA is a mistake.
+3. For BBRI, call the Arthara API directly and compare three numbers on my desk with it: the last close, the 20-day foreign net and P/B. Show both values side by side, with their dates.
+4. Mark every mismatch. Fix them, add a test for each fix, run npm test, then npx wrangler deploy.
+5. Tell me anything you could not check.

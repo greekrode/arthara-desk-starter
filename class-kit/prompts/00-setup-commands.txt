@@ -1,0 +1,30 @@
+# 1. Check Node.js. It should say v20 or higher.
+#    If not, install the LTS version from nodejs.org.
+node -v
+
+# 2. Install ONE coding agent (or use the Cursor or VS Code app).
+# Claude Code, needs a Claude plan:
+npm install -g @anthropic-ai/claude-code
+# Codex CLI, needs a ChatGPT plan:
+npm install -g @openai/codex
+# Gemini CLI, free with a Google account:
+npm install -g @google/gemini-cli
+
+# 3. Make a folder for the class and start your agent in it.
+mkdir class
+cd class
+claude
+# (or: codex, or: gemini)
+
+# 4. When your agent asks (step 1), open a second terminal
+#    window and type these yourself.
+cd ~/class/my-alpha-desk
+# Cloudflare opens in your browser: press Allow.
+npx wrangler login
+# Paste your Arthara key and press Enter.
+# Asked to create the Worker? Type y.
+npx wrangler secret put ARTHARA_API_KEY
+
+# 5. Put your desk online again after a change
+#    (your agent usually does this for you).
+npx wrangler deploy

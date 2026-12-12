@@ -1,0 +1,10 @@
+Add a tab called The view to my desk, where AI writes a short view of the company from the desk's facts. Read AGENTS.md first.
+Add a route /api/view/:ticker on the server. It gathers the facts of every tab and sends them to Workers AI (the AI binding is already in wrangler.jsonc; use the model @cf/openai/gpt-oss-120b) with this instruction: "Use only the facts given. Cite each number by its fact key in square brackets. If a fact you need is missing, say so. Not investment advice."
+Ask for exactly this shape:
+Thesis: one sentence.
+Evidence: five lines, one each for price, flow, ownership, value on the company's own yardstick, and macro, each with its number, its fact key and its date.
+What would change my mind: two conditions, each with a number.
+Stance: none, watch, buy on weakness or buy.
+Confidence: low, medium or high.
+On the server, check that every fact key the model cites exists, and mark any that does not. Show the view, with each cited key shown beside its number.
+Add a test for the key check, run npm test, then npx wrangler deploy. Open BBRI, then tell me its stance and two of the numbers it cites, so I can find them on the other tabs.

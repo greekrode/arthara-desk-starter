@@ -1,0 +1,10 @@
+Add a Flow & owners tab to my desk. Read AGENTS.md first and follow "How to add a tab".
+The tab answers two questions: who is buying, and who owns it?
+Data: /foreign-flow for the last 30 days, /broker-summary for the last 30 days, /ownership/holders and /ownership/composition.
+Facts, each with its date:
+- foreign net buying over the last 20 trading days, in rupiah, and on how many of those days foreigners bought more than they sold
+- the 5 brokers that bought the most and the 5 that sold the most over 30 days, with their net value
+- every shareholder with 1% or more, with their stake and whether they are local or foreign
+- the foreign share of the company now and three months ago, and the change in percentage points
+Show bars of foreign net buying for each day (green when foreigners bought, red when they sold), a table of the top brokers and a table of the big shareholders.
+Add a test, run npm test, then npx wrangler deploy. Open BBRI and tell me the 20-day foreign net and its date.
